@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,12 +13,12 @@ import (
 	"time"
 )
 
-// record is one import. Inode, Size and ModTime describe the imported file as
-// it was right after the move, to notice later changes.
+// record is one import. Size and ModTime describe the imported file as it was
+// right after the move, to notice later changes. Inode numbers are not used:
+// they are not stable across remounts on every file system.
 type record struct {
 	From    string    `json:"from"`
 	To      string    `json:"to"`
-	Inode   uint64    `json:"inode"`
 	Size    int64     `json:"size"`
 	ModTime time.Time `json:"mtime"`
 }
@@ -69,14 +70,20 @@ func (h *history) read() ([]record, error) {
 	}
 	var records []record
 	dec := json.NewDecoder(bytes.NewReader(data))
-	for dec.More() {
+	for {
 		var r record
-		if err := dec.Decode(&r); err != nil {
-			return nil, fmt.Errorf("reading %s: %w", h.path, err)
+		err := dec.Decode(&r)
+		if errors.Is(err, io.EOF) {
+			return records, nil
+		}
+		if err == nil && (!filepath.IsAbs(r.From) || !filepath.IsAbs(r.To)) {
+			err = errors.New("an entry has no paths")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the history file %s is damaged (%w); move it aside to start a new one", short(h.path), err)
 		}
 		records = append(records, r)
 	}
-	return records, nil
 }
 
 // write replaces the log atomically.
@@ -88,11 +95,22 @@ func (h *history) write(records []record) error {
 			return err
 		}
 	}
-	tmp := h.path + ".tmp"
-	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(h.path), "log-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, h.path)
+	defer os.Remove(tmp.Name()) // fails harmlessly after the rename
+	_, err = tmp.Write(buf.Bytes())
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), h.path)
 }
 
 // importFile moves src to dst and records it.
@@ -115,7 +133,6 @@ func importFile(src, dst string) error {
 		records = append(records, record{
 			From:    src,
 			To:      dst,
-			Inode:   info.Sys().(*syscall.Stat_t).Ino,
 			Size:    info.Size(),
 			ModTime: info.ModTime(),
 		})
@@ -127,46 +144,72 @@ func importFile(src, dst string) error {
 	return nil
 }
 
-// undo reverses the most recent import and returns it. If the imported file is
-// gone or changed, that import can never be undone, so it is dropped from the
-// history to keep the earlier ones reachable.
+// FAT volumes store times in steps of two seconds, so a remount can shift a
+// recorded time by less than that.
+const timeSlack = 2 * time.Second
+
+// lastImport opens the history and splits off its most recent entry.
+func lastImport() (h *history, last record, rest []record, err error) {
+	h, err = openHistory()
+	if err != nil {
+		return nil, record{}, nil, err
+	}
+	records, err := h.read()
+	if err == nil && len(records) == 0 {
+		err = errors.New("nothing to undo")
+	}
+	if err != nil {
+		h.close()
+		return nil, record{}, nil, err
+	}
+	n := len(records) - 1
+	return h, records[n], records[:n], nil
+}
+
+// undo reverses the most recent import and returns it. It never discards an
+// entry it could not undo: the file may be on a volume that is not mounted.
 func undo() (record, error) {
-	h, err := openHistory()
+	h, r, rest, err := lastImport()
 	if err != nil {
 		return record{}, err
 	}
 	defer h.close()
-	records, err := h.read()
-	if err != nil {
-		return record{}, err
-	}
-	if len(records) == 0 {
-		return record{}, errors.New("nothing to undo")
-	}
-	r, rest := records[len(records)-1], records[:len(records)-1]
 
-	forget := func(why string) (record, error) {
-		if err := h.write(rest); err != nil {
-			return r, err
-		}
-		return r, fmt.Errorf("%s %s; forgetting this import (run undo again for the one before)", short(r.To), why)
+	refuse := func(format string, args ...any) (record, error) {
+		return r, fmt.Errorf("not undone: "+format+"\nThe entry is kept; `take undo --skip` discards it.", args...)
 	}
 	info, err := os.Lstat(r.To)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return forget("is gone")
+		return refuse("%s is not there (moved, deleted, or on a volume that is not mounted)", short(r.To))
 	case err != nil:
-		return r, err
-	case !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Ino != r.Inode ||
-		info.Size() != r.Size || !info.ModTime().Equal(r.ModTime):
-		return forget("has changed since it was imported")
+		return refuse("%w", err)
+	case !info.Mode().IsRegular() || info.Size() != r.Size || info.ModTime().Sub(r.ModTime).Abs() >= timeSlack:
+		return refuse("%s appears to have changed since it was imported", short(r.To))
+	}
+	if _, err := os.Stat(filepath.Dir(r.From)); errors.Is(err, fs.ErrNotExist) {
+		return refuse("the original folder %s no longer exists", short(filepath.Dir(r.From)))
 	}
 
 	err = move(r.To, r.From)
 	if errors.Is(err, errExists) {
-		return r, fmt.Errorf("not undone: %s is occupied", short(r.From))
+		return refuse("%s is occupied", short(r.From))
 	} else if err != nil {
-		return r, fmt.Errorf("not undone: %w", err)
+		return refuse("%w", err)
 	}
+	if err := h.write(rest); err != nil {
+		return r, fmt.Errorf("restored %s to %s, but the history could not be updated: %w\n"+
+			"It still lists this import; once that is fixed, `take undo --skip` removes it.", short(r.To), short(r.From), err)
+	}
+	return r, nil
+}
+
+// skipUndo discards the most recent entry without touching any file.
+func skipUndo() (record, error) {
+	h, r, rest, err := lastImport()
+	if err != nil {
+		return record{}, err
+	}
+	defer h.close()
 	return r, h.write(rest)
 }

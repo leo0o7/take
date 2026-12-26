@@ -11,7 +11,8 @@ import (
 )
 
 const usage = `usage: take [--inline]   pick a download and move it here
-       take undo         reverse the most recent import`
+       take undo         reverse the most recent import
+       take undo --skip  discard the latest history entry without moving anything`
 
 func main() {
 	err := run(os.Args[1:])
@@ -36,6 +37,13 @@ func run(args []string) error {
 				return err
 			}
 			fmt.Printf("restored %s to %s\n", short(r.To), short(r.From))
+			return nil
+		case len(args) == 2 && args[0] == "undo" && args[1] == "--skip":
+			r, err := skipUndo()
+			if err != nil {
+				return err
+			}
+			fmt.Printf("discarded the history entry %s -> %s; no files were touched\n", short(r.From), short(r.To))
 			return nil
 		case len(args) == 1 && args[0] == "--inline":
 			inline = true
