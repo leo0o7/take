@@ -30,6 +30,10 @@ func run(args []string) error {
 	inline := false
 	if len(args) > 0 {
 		switch {
+		// Needs no session.
+		case args[0] == "__border":
+			softenBorder()
+			return nil
 		case strings.HasPrefix(args[0], "__"):
 			return hidden(args[0], args[1:], os.Stdout)
 		case len(args) == 1 && args[0] == "undo":
@@ -37,7 +41,7 @@ func run(args []string) error {
 			if err != nil {
 				return err
 			}
-			fmt.Println(undone(r))
+			fmt.Println(success(undone(r)))
 			return nil
 		case len(args) == 2 && args[0] == "undo" && args[1] == "--skip":
 			r, err := skipUndo()
@@ -114,7 +118,7 @@ func takeFile(file entry, action, dst string) error {
 	} else if err != nil {
 		return err
 	}
-	fmt.Printf("%s %s -> %s\n", done, short(file.Path), short(dst))
+	fmt.Println(success(fmt.Sprintf("%s %s → %s", done, printable(filepath.Base(file.Path)), printable(short(dst)))))
 	if action != actionOpen {
 		return nil
 	}

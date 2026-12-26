@@ -54,13 +54,25 @@ var actionKeys = []struct{ key, action string }{
 var (
 	// How the header and the prompt name an action.
 	actionVerbs   = map[string]string{actionMove: "move", actionCopy: "copy", actionOpen: "move and open", actionExtract: "extract"}
-	actionPrompts = map[string]string{actionMove: "name> ", actionCopy: "copy as> ", actionOpen: "open as> ", actionExtract: "extract to> "}
+	actionPrompts = map[string]string{actionMove: "rename ❯ ", actionCopy: "copy as ❯ ", actionOpen: "open as ❯ ", actionExtract: "extract to ❯ "}
 )
 
-const keysLine = "⏎ move  ^y copy  ^o open  ^x unzip"
+// The footer lists the keys that work at the moment.
+var (
+	listFooter = hints("enter", "move", "^y", "copy", "^o", "open", "^x", "unzip", "^t", "text")
+	nameFooter = hints("enter", "confirm", "esc", "back")
+)
+
+func hints(pairs ...string) string {
+	var out []string
+	for i := 0; i+1 < len(pairs); i += 2 {
+		out = append(out, paint(colorIris, pairs[i])+" "+paint(colorMuted, pairs[i+1]))
+	}
+	return strings.Join(out, "  ")
+}
 
 // Keys that move the cursor or accept an item are disabled while naming.
-const listKeys = "up,down,ctrl-j,ctrl-k,ctrl-n,page-up,page-down," +
+const listKeys = "up,down,ctrl-j,ctrl-k,ctrl-n,ctrl-p,page-up,page-down," +
 	"left-click,right-click,double-click,scroll-up,scroll-down," +
 	"ctrl-y,ctrl-o,ctrl-x"
 
@@ -90,12 +102,22 @@ func (s *session) save(path string) error {
 	return os.Rename(tmp, path)
 }
 
+// into names the destination folder, shortened to fit beside the list.
 func (s *session) into() string {
-	return "into " + strings.TrimSuffix(short(s.Dest), "/") + "/"
+	width, err := strconv.Atoi(os.Getenv("FZF_COLUMNS"))
+	if err != nil {
+		width = 80
+	}
+	// The list has about 40% of the width; a narrow window gives it all.
+	if width >= 100 {
+		width = width * 2 / 5
+	}
+	dir := strings.TrimSuffix(printable(short(s.Dest)), "/") + "/"
+	return paint(colorMuted, "into ") + paint(colorFoam, shorten(dir, width-10))
 }
 
 func (s *session) listHeader() string {
-	return s.into() + "\n" + keysLine
+	return s.into() + "\n"
 }
 
 // header describes the list, or, while naming, what accepting the typed name
@@ -104,15 +126,15 @@ func (s *session) header(typed string) string {
 	if s.Chosen < 0 {
 		return s.listHeader()
 	}
-	h := actionVerbs[s.Action] + " " + printable(s.Files[s.Chosen].Name) + "\n" + s.into() + "\n"
+	h := paint(colorMuted, actionVerbs[s.Action]+" ") + printable(s.Files[s.Chosen].Name) + "\n" + s.into() + "\n"
 	name, err := s.check(typed)
 	if err != nil {
-		return h + "! " + err.Error()
+		return h + paint(colorLove, "✗ "+err.Error())
 	}
 	if s.Action == actionExtract {
 		name += "/"
 	}
-	return h + "as " + printable(name)
+	return h + paint(colorMuted, "as ") + paint(colorGold, printable(name))
 }
 
 // hidden implements the subcommands used by the fzf bindings. The transform
@@ -133,7 +155,20 @@ func hidden(cmd string, args []string, out io.Writer) error {
 		fmt.Fprint(out, s.header(os.Getenv("FZF_QUERY")))
 		return nil
 	case "__notice":
-		fmt.Fprint(out, s.into()+"\n! only ZIP files can be extracted")
+		fmt.Fprint(out, s.into()+"\n"+paint(colorLove, "✗ only ZIP files can be extracted"))
+		return nil
+	case "__label":
+		if file, ok := s.current(args); ok {
+			width, _ := strconv.Atoi(os.Getenv("FZF_PREVIEW_COLUMNS"))
+			fmt.Fprint(out, label(file.Name, width))
+		}
+		return nil
+	case "__footer":
+		if s.Chosen < 0 {
+			fmt.Fprint(out, listFooter)
+		} else {
+			fmt.Fprint(out, nameFooter)
+		}
 		return nil
 	case "__query":
 		if s.Chosen < 0 {
@@ -164,14 +199,15 @@ func hidden(cmd string, args []string, out io.Writer) error {
 			}
 			if action == actionExtract && !strings.EqualFold(filepath.Ext(s.Files[n].Name), ".zip") {
 				// The next cursor movement restores the header.
-				fmt.Fprint(out, "bell+rebind(focus)+transform-header"+call+"__notice)")
+				fmt.Fprint(out, "bell+transform-header"+call+"__notice)")
 				return nil
 			}
 			s.Chosen, s.Action = n, action
 			s.Query, s.Prompt, s.Pos = os.Getenv("FZF_QUERY"), os.Getenv("FZF_PROMPT"), os.Getenv("FZF_POS")
 			// Search is disabled first, so the new query does not filter.
 			fmt.Fprint(out, "disable-search+unbind("+listKeys+",focus)+rebind(change)+change-prompt("+actionPrompts[action]+")"+
-				"+transform-query"+call+"__query)+transform-header"+call+"__header)")
+				"+transform-query"+call+"__query)+transform-header"+call+"__header)"+
+				"+transform-footer"+call+"__footer)")
 			return s.save(path)
 		}
 		// While naming, only Enter is bound.
@@ -191,7 +227,8 @@ func hidden(cmd string, args []string, out io.Writer) error {
 			return nil
 		}
 		s.Chosen = -1
-		actions := "enable-search+unbind(change)+rebind(" + listKeys + ")+transform-prompt" + call + "__prompt)" +
+		actions := "enable-search+unbind(change)+rebind(" + listKeys + ",focus)+transform-prompt" + call + "__prompt)" +
+			"+transform-footer" + call + "__footer)" +
 			"+transform-query" + call + "__query)+transform-header" + call + "__header)"
 		if pos, err := strconv.Atoi(s.Pos); err == nil {
 			actions += fmt.Sprintf("+pos(%d)", pos)
@@ -200,6 +237,51 @@ func hidden(cmd string, args []string, out io.Writer) error {
 		return s.save(path)
 	}
 	return fmt.Errorf("unknown command %s", cmd)
+}
+
+// label is the title of the preview: the file's name, cut to fit its border.
+func label(name string, width int) string {
+	r := []rune(printable(name))
+	if width = max(width-6, 10); len(r) > width {
+		// Keep the end, which holds the extension.
+		r = append(append(r[:width-9:width-9], '…'), r[len(r)-8:]...)
+	}
+	return " " + string(r) + " "
+}
+
+// softenBorder recolours the border of the floating pane take runs in. It does
+// nothing to any pane that is not floating.
+//
+// TMUX_PANE is no help: inside fzf's pane it still names the pane take was run
+// from. The right one is the floating pane whose process is an ancestor of ours.
+func softenBorder() {
+	out, err := exec.Command("tmux", "list-panes", "-a", "-F", "#{pane_id} #{pane_floating_flag} #{pane_pid}").Output()
+	if err != nil {
+		return
+	}
+	floating := map[int]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(line); len(f) == 3 && f[1] == "1" {
+			if pid, err := strconv.Atoi(f[2]); err == nil {
+				floating[pid] = f[0]
+			}
+		}
+	}
+	for pid := os.Getpid(); pid > 1 && len(floating) > 0; {
+		if pane, ok := floating[pid]; ok {
+			style := "fg=" + colorMuted
+			exec.Command("tmux", "set-option", "-p", "-t", pane, "pane-border-style", style, ";",
+				"set-option", "-p", "-t", pane, "pane-active-border-style", style).Run()
+			return
+		}
+		parent, err := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(pid)).Output()
+		if err != nil {
+			return
+		}
+		if pid, err = strconv.Atoi(strings.TrimSpace(string(parent))); err != nil {
+			return
+		}
+	}
 }
 
 // check validates a typed name for the chosen file and action.
@@ -259,13 +341,15 @@ func pick(files []entry, dest string, inline bool) (file entry, action, name str
 	var list strings.Builder
 	now := time.Now()
 	for _, f := range files {
-		fmt.Fprintf(&list, "%4s\t%s\n", age(now.Sub(f.Added)), printable(f.Name))
+		fmt.Fprintf(&list, "%s\t%s  %s\n", paint(colorMuted, fmt.Sprintf("%3s", age(now.Sub(f.Added)))), icon(f.Name), printable(f.Name))
 	}
 
 	// Inline, the height is raised so that there is room for a preview.
-	layout := []string{"--no-tmux", "--height=80%"}
+	layout := []string{"--no-tmux", "--height=80%", "--border=rounded"}
 	if os.Getenv("TMUX") != "" && !inline {
-		layout = []string{"--tmux=center,90%,85%,border-native"}
+		// The pane has tmux's border already; soften it once fzf is inside.
+		layout = []string{"--tmux=center,90%,85%,border-native", "--border=none",
+			`--bind=start:+execute-silent("$TAKE_BIN" __border)`}
 	}
 
 	graphics := "0"
@@ -283,21 +367,24 @@ func pick(files []entry, dest string, inline bool) (file entry, action, name str
 	const enter = `transform("$TAKE_BIN" __enter {n})`
 	args := append(layout,
 		"--no-multi", "--no-select-1", "--no-exit-0", "--delimiter=\t", "--nth=2..", "--tabstop=6", "--tiebreak=index",
-		"--header="+s.listHeader(),
+		"--ansi", "--layout=reverse", "--padding=0,1", "--info=inline-right", "--no-scrollbar",
+		"--pointer=▌", "--gutter= ", "--highlight-line", "--prompt=❯ ", "--ghost=search downloads", fzfColors,
+		"--header="+s.listHeader(), "--footer="+listFooter, "--footer-border=line",
 		"--bind=enter:"+enter,
 		"--bind=double-click:"+enter,
 		`--bind=esc:transform("$TAKE_BIN" __esc)`,
 		// Only bound while naming, to preview the resulting name.
 		`--bind=change:transform-header("$TAKE_BIN" __header)`,
-		"--bind=start:unbind(change)",
+		"--bind=start:+unbind(change)",
 		`--preview="$TAKE_BIN" __preview {n}`,
 		// A narrow preview moves below the list.
 		// No scroll counter: it would cover the corner of a full-height image.
-		"--preview-window=right,60%,noinfo,<50(down,60%,noinfo)",
-		`--bind=ctrl-p:execute-silent("$TAKE_BIN" __toggle {n})+refresh-preview`,
-		// Only bound after a notice, to take it away again.
-		`--bind=focus:transform-header("$TAKE_BIN" __header)+unbind(focus)`,
-		"--bind=start:+unbind(focus)",
+		"--preview-window=right,60%,border-rounded,noinfo,<60(down,60%,border-rounded,noinfo)",
+		`--bind=ctrl-t:execute-silent("$TAKE_BIN" __toggle {n})+refresh-preview`,
+		// Names the previewed file, and takes away any notice.
+		`--bind=focus:bg-transform-preview-label("$TAKE_BIN" __label {n})+bg-transform-header("$TAKE_BIN" __header)`,
+		`--bind=resize:transform-header("$TAKE_BIN" __header)`,
+		`--bind=start:+transform-header("$TAKE_BIN" __header)`,
 	)
 	for _, k := range actionKeys {
 		args = append(args, "--bind="+k.key+`:transform("$TAKE_BIN" __`+k.action+" {n})")

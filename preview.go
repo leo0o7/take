@@ -74,7 +74,7 @@ type previewer struct {
 func (p *previewer) show(ctx context.Context, file entry) {
 	info, err := os.Lstat(file.Path)
 	if err != nil || !info.Mode().IsRegular() {
-		fmt.Fprint(p.out, "the file is gone")
+		fmt.Fprint(p.out, paint(colorLove, "the file is gone"))
 		return
 	}
 	switch kindOf(file.Name) {
@@ -136,12 +136,12 @@ func (p *previewer) pdf(ctx context.Context, file entry, bytes int64) {
 	}
 	if p.graphics {
 		if p.textMode {
-			header += " · ctrl-p: page"
+			header += " · ctrl-t: page"
 		} else {
-			header += " · ctrl-p: text"
+			header += " · ctrl-t: text"
 		}
 	}
-	fmt.Fprintln(p.out, header)
+	fmt.Fprintln(p.out, paint(colorMuted, header))
 	if !p.textMode && p.page(ctx, file) {
 		return
 	}
@@ -154,7 +154,7 @@ func (p *previewer) pdf(ctx context.Context, file entry, bytes int64) {
 	case err != nil:
 		p.details(file)
 	default:
-		fmt.Fprint(p.out, "no text in this PDF")
+		fmt.Fprint(p.out, paint(colorMuted, "no text in this PDF"))
 	}
 }
 
@@ -170,12 +170,12 @@ func (p *previewer) office(ctx context.Context, file entry, bytes int64) bool {
 	hasText := doc.hasText()
 	if p.graphics && hasText {
 		if p.textMode {
-			header += " · ctrl-p: page"
+			header += " · ctrl-t: page"
 		} else {
-			header += " · ctrl-p: text"
+			header += " · ctrl-t: text"
 		}
 	}
-	fmt.Fprintln(p.out, header)
+	fmt.Fprintln(p.out, paint(colorMuted, header))
 	switch {
 	case !hasText:
 		if !p.image(ctx, file, p.rows-1) && !p.text(ctx, file) {
@@ -191,7 +191,7 @@ func (p *previewer) office(ctx context.Context, file entry, bytes int64) bool {
 	case strings.TrimSpace(text) != "":
 		fmt.Fprint(p.out, text)
 	case err == nil:
-		fmt.Fprint(p.out, "no text in this file")
+		fmt.Fprint(p.out, paint(colorMuted, "no text in this file"))
 	// Better the page than nothing, if it was the text that was asked for.
 	case p.textMode && p.page(ctx, file):
 	case !p.text(ctx, file):
@@ -238,7 +238,22 @@ func (p *previewer) archive(ctx context.Context, file entry) bool {
 	if text == "" {
 		return false
 	}
-	fmt.Fprint(p.out, text)
+	_, ext := splitExt(file.Name)
+	header := strings.ToUpper(printable(strings.TrimPrefix(ext, ".")))
+	if info, err := os.Lstat(file.Path); err == nil {
+		header += " · " + size(info.Size())
+	}
+	fmt.Fprintln(p.out, paint(colorMuted, header))
+	for i, name := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		if i > 0 {
+			fmt.Fprintln(p.out)
+		}
+		symbol := icon(name)
+		if strings.HasSuffix(name, "/") {
+			symbol = paint(colorFoam, "\uf07b")
+		}
+		fmt.Fprint(p.out, symbol+"  "+name)
+	}
 	if truncated || cut || err != nil {
 		fmt.Fprint(p.out, "\n…")
 	}
@@ -256,8 +271,11 @@ func (p *previewer) details(file entry) {
 		kind = strings.ToUpper(printable(ext[1:])) + " file"
 	}
 	const date = "2 Jan 2006 15:04"
-	fmt.Fprintf(p.out, "%s\n\nKind      %s\nSize      %s\nModified  %s\nAdded     %s",
-		printable(file.Name), kind, size(info.Size()), info.ModTime().Format(date), file.Added.Local().Format(date))
+	fmt.Fprintf(p.out, "%s  %s\n\n", icon(file.Name), printable(file.Name))
+	for _, row := range [][2]string{{"Kind", kind}, {"Size", size(info.Size())},
+		{"Modified", info.ModTime().Format(date)}, {"Added", file.Added.Local().Format(date)}} {
+		fmt.Fprintf(p.out, "%s%s\n", paint(colorMuted, fmt.Sprintf("%-10s", row[0])), row[1])
+	}
 }
 
 // textFlag exists while documents are shown as text. It is a file of its own so that

@@ -91,6 +91,8 @@ func drawImage(out io.Writer, path string, cols, rows int) error {
 		if y > 0 {
 			b.WriteByte('\n')
 		}
+		// Centred in the preview.
+		b.WriteString(strings.Repeat(" ", max(cols-c, 0)/2))
 		// The foreground colour carries the image id.
 		fmt.Fprintf(&b, "\x1b[38;2;%d;%d;%dm%c%c%c", id>>16, id>>8&0xFF, id&0xFF, placeholder, diacritics[y], diacritics[0])
 		b.WriteString(strings.Repeat(string(placeholder), c-1))
