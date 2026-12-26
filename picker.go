@@ -213,7 +213,7 @@ func pick(files []entry, dest string, inline bool) (entry, string, error) {
 	// Inline, the height is raised so that there is room for a preview.
 	layout := []string{"--no-tmux", "--height=80%"}
 	if os.Getenv("TMUX") != "" && !inline {
-		layout = []string{"--tmux=center,90%,85%"}
+		layout = []string{"--tmux=center,90%,85%,border-native"}
 	}
 
 	graphics := "0"
