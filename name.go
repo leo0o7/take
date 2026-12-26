@@ -73,6 +73,16 @@ func isExtension(s string) bool {
 // hyphen-separated, keeping non-ASCII letters.
 func suggestName(name string) string {
 	stem, ext := splitExt(name)
+	return cleanStem(stem) + strings.ToLower(ext)
+}
+
+// suggestFolder returns the name to suggest for an archive's contents.
+func suggestFolder(name string) string {
+	stem, _ := splitExt(name)
+	return cleanStem(stem)
+}
+
+func cleanStem(stem string) string {
 	stem = copyMarker.ReplaceAllString(stem, "")
 
 	var b strings.Builder
@@ -92,12 +102,11 @@ func suggestName(name string) string {
 	if b.Len() == 0 {
 		b.WriteString("file")
 	}
-	return b.String() + strings.ToLower(ext)
+	return b.String()
 }
 
-// finalName turns what the user typed into the name to use for a file that was
-// called original.
-func finalName(original, typed string) (string, error) {
+// validName checks a typed name and trims the spaces around it.
+func validName(typed string) (string, error) {
 	typed = strings.TrimSpace(typed)
 	switch {
 	case typed == "":
@@ -108,6 +117,16 @@ func finalName(original, typed string) (string, error) {
 		return "", errors.New(`the name cannot contain "/"`)
 	case strings.ContainsFunc(typed, unicode.IsControl):
 		return "", errors.New("the name cannot contain control characters")
+	}
+	return typed, nil
+}
+
+// finalName turns what the user typed into the name to use for a file that was
+// called original.
+func finalName(original, typed string) (string, error) {
+	typed, err := validName(typed)
+	if err != nil {
+		return "", err
 	}
 	if _, ext := splitExt(typed); ext != "" {
 		return typed, nil

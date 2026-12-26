@@ -11,6 +11,7 @@ import (
 )
 
 const usage = `usage: take [--inline]   pick a download and move it here
+                         (ctrl-y copy, ctrl-o move and open, ctrl-x unzip)
        take undo         reverse the most recent import
        take undo --skip  discard the latest history entry without moving anything`
 
@@ -70,11 +71,11 @@ func run(args []string) error {
 	if len(files) == 0 {
 		return fmt.Errorf("no files in %s", short(source))
 	}
-	file, name, err := pick(files, dest, inline)
+	file, action, name, err := pick(files, dest, inline)
 	if err != nil {
 		return err
 	}
-	return takeFile(file, filepath.Join(dest, name))
+	return takeFile(file, action, filepath.Join(dest, name))
 }
 
 // undone says what undoing r did.
@@ -96,16 +97,26 @@ func sourceDir() (string, error) {
 	return filepath.Join(home, "Downloads"), err
 }
 
-func takeFile(file entry, dst string) error {
+func takeFile(file entry, action, dst string) error {
 	info, err := os.Lstat(file.Path)
 	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Ino != file.Inode {
 		return fmt.Errorf("%s was removed or replaced while you were choosing", short(file.Path))
 	}
-	if err := importFile(file.Path, dst); errors.Is(err, errExists) {
-		return fmt.Errorf("not moved: %s already exists", short(dst))
+	do, done, not := importFile, "moved", "not moved"
+	switch action {
+	case actionCopy:
+		do, done, not = copyFile, "copied", "not copied"
+	case actionExtract:
+		do, done, not = extractImport, "extracted", "not extracted"
+	}
+	if err := do(file.Path, dst); errors.Is(err, errExists) {
+		return fmt.Errorf("%s: %s already exists", not, short(dst))
 	} else if err != nil {
 		return err
 	}
-	fmt.Printf("moved %s -> %s\n", short(file.Path), short(dst))
-	return nil
+	fmt.Printf("%s %s -> %s\n", done, short(file.Path), short(dst))
+	if action != actionOpen {
+		return nil
+	}
+	return openFile(dst, info.Mode())
 }
