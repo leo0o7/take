@@ -14,9 +14,14 @@ var tarExts = []string{".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"}
 // "report (2024)" keeps its year.
 var copyMarker = regexp.MustCompile(`(\s*\(\d{1,3}\))+\s*$`)
 
-// splitExt splits a file name into stem and extension (with its dot). A suffix
-// only counts as an extension if it is short, alphanumeric and has a letter, so
-// that "notes 1.2" has none. A leading dot never starts an extension.
+// Parts of multi-volume archives: "x.7z.001", "x.part1.rar".
+var (
+	volumeNumber = regexp.MustCompile(`^\.(0\d\d|\d{3})$`)
+	rarPart      = regexp.MustCompile(`(?i)\.part\d+$`)
+)
+
+// splitExt splits a file name into stem and extension (with its dot), keeping
+// compound and split-archive extensions whole. A leading dot never starts one.
 func splitExt(name string) (stem, ext string) {
 	for _, e := range tarExts {
 		if n := len(name) - len(e); n > 0 && strings.EqualFold(name[n:], e) {
@@ -27,18 +32,41 @@ func splitExt(name string) (stem, ext string) {
 	if i <= 0 {
 		return name, ""
 	}
-	suffix := name[i+1:]
-	letter := false
-	for _, r := range suffix {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-			return name, ""
+	stem, ext = name[:i], name[i:]
+	if volumeNumber.MatchString(ext) {
+		if s, inner := splitExt(stem); inner != "" {
+			return s, inner + ext
 		}
-		letter = letter || unicode.IsLetter(r)
-	}
-	if !letter || len(suffix) > 12 {
+		if ext[1] == '0' {
+			return stem, ext
+		}
 		return name, ""
 	}
-	return name[:i], name[i:]
+	if !isExtension(ext[1:]) {
+		return name, ""
+	}
+	if part := rarPart.FindString(stem); part != "" && len(part) < len(stem) && strings.EqualFold(ext, ".rar") {
+		return stem[:len(stem)-len(part)], part + ext
+	}
+	return stem, ext
+}
+
+// isExtension accepts short words of letters and digits, possibly hyphenated
+// ("code-workspace"), whose first part has a letter. So "notes 1.2" has no
+// extension, and neither has "v1.2-final".
+func isExtension(s string) bool {
+	if len(s) > 24 {
+		return false
+	}
+	for i, part := range strings.Split(s, "-") {
+		if part == "" || strings.ContainsFunc(part, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+			return false
+		}
+		if i == 0 && !strings.ContainsFunc(part, unicode.IsLetter) {
+			return false
+		}
+	}
+	return true
 }
 
 // suggestName returns a cleaned-up version of a file name: lowercase and
@@ -70,6 +98,7 @@ func suggestName(name string) string {
 // finalName turns what the user typed into the name to use for a file that was
 // called original.
 func finalName(original, typed string) (string, error) {
+	typed = strings.TrimSpace(typed)
 	switch {
 	case typed == "":
 		return "", errors.New("the name is empty")

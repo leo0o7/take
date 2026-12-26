@@ -22,9 +22,8 @@ type session struct {
 	Files []entry
 	Dest  string
 
-	Chosen  int    // index into Files while naming, otherwise -1
-	Name    string // accepted name; empty until then
-	Problem string // why the last name was rejected
+	Chosen int    // index into Files while naming, otherwise -1
+	Name   string // accepted name; empty until then
 
 	// How the list looked before naming, to return to it.
 	Query  string
@@ -63,15 +62,18 @@ func (s *session) listHeader() string {
 	return "into " + strings.TrimSuffix(short(s.Dest), "/") + "/"
 }
 
-func (s *session) header() string {
+// header describes the list, or, while naming, the move that the typed name
+// would make.
+func (s *session) header(typed string) string {
 	if s.Chosen < 0 {
 		return s.listHeader()
 	}
-	h := "move " + printable(s.Files[s.Chosen].Name) + "\n" + s.listHeader()
-	if s.Problem != "" {
-		h += "\n! " + s.Problem
+	h := "move " + printable(s.Files[s.Chosen].Name) + "\n" + s.listHeader() + "\n"
+	name, err := s.check(typed)
+	if err != nil {
+		return h + "! " + err.Error()
 	}
-	return h
+	return h + "as " + printable(name)
 }
 
 // hidden implements the subcommands used by the fzf bindings. The transform
@@ -85,7 +87,7 @@ func hidden(cmd string, args []string, out io.Writer) error {
 	const call = `("$TAKE_BIN" `
 	switch cmd {
 	case "__header":
-		fmt.Fprint(out, s.header())
+		fmt.Fprint(out, s.header(os.Getenv("FZF_QUERY")))
 		return nil
 	case "__query":
 		if s.Chosen < 0 {
@@ -108,17 +110,17 @@ func hidden(cmd string, args []string, out io.Writer) error {
 			if err != nil || n < 0 || n >= len(s.Files) {
 				return nil
 			}
-			s.Chosen, s.Problem = n, ""
+			s.Chosen = n
 			s.Query, s.Prompt, s.Pos = os.Getenv("FZF_QUERY"), os.Getenv("FZF_PROMPT"), os.Getenv("FZF_POS")
 			// Search is disabled first, so the new query does not filter.
-			fmt.Fprint(out, "disable-search+unbind("+listKeys+")+change-prompt(name> )"+
+			fmt.Fprint(out, "disable-search+unbind("+listKeys+")+rebind(change)+change-prompt(name> )"+
 				"+transform-query"+call+"__query)+transform-header"+call+"__header)")
 			return s.save(path)
 		}
 		name, err := s.check(os.Getenv("FZF_QUERY"))
 		if err != nil {
-			s.Problem = err.Error()
-			fmt.Fprint(out, "transform-header"+call+"__header)")
+			// The header says what is wrong.
+			fmt.Fprint(out, "bell+transform-header"+call+"__header)")
 		} else {
 			s.Name = name
 			fmt.Fprint(out, "accept")
@@ -130,8 +132,8 @@ func hidden(cmd string, args []string, out io.Writer) error {
 			fmt.Fprint(out, "abort")
 			return nil
 		}
-		s.Chosen, s.Problem = -1, ""
-		actions := "enable-search+rebind(" + listKeys + ")+transform-prompt" + call + "__prompt)" +
+		s.Chosen = -1
+		actions := "enable-search+unbind(change)+rebind(" + listKeys + ")+transform-prompt" + call + "__prompt)" +
 			"+transform-query" + call + "__query)+transform-header" + call + "__header)"
 		if pos, err := strconv.Atoi(s.Pos); err == nil {
 			actions += fmt.Sprintf("+pos(%d)", pos)
@@ -205,6 +207,9 @@ func pick(files []entry, dest string, inline bool) (entry, string, error) {
 		"--bind=enter:"+enter,
 		"--bind=double-click:"+enter,
 		`--bind=esc:transform("$TAKE_BIN" __esc)`,
+		// Only bound while naming, to preview the resulting name.
+		`--bind=change:transform-header("$TAKE_BIN" __header)`,
+		"--bind=start:unbind(change)",
 	)
 	cmd.Env = append(os.Environ(), "SHELL=/bin/sh", "TAKE_BIN="+self, sessionEnv+"="+path)
 	cmd.Stdin = strings.NewReader(list.String())
