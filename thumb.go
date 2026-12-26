@@ -55,8 +55,8 @@ func thumbPath(dir, path string, info fs.FileInfo) string {
 	return filepath.Join(dir, fmt.Sprintf("take-%x.png", sum[:16]))
 }
 
-// thumbnail returns the path of a PNG of an image, or of a PDF's first page,
-// making it first if it is not in the cache.
+// thumbnail returns the path of a PNG of an image, or of a document's first
+// page, making it first if it is not in the cache.
 func thumbnail(ctx context.Context, dir, path string) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -104,12 +104,18 @@ func lasting(err error) bool {
 }
 
 func makeThumbnail(ctx context.Context, dir, path, out string) error {
-	pdf := kindOf(path) == kindPDF
+	k := kindOf(path)
 	var width, height int
 	var err error
-	if pdf {
+	switch k {
+	case kindPDF:
 		err = readablePDF(ctx, path)
-	} else {
+	case kindOffice:
+		var doc *office
+		if doc, err = openOffice(path); err == nil {
+			doc.Close()
+		}
+	default:
 		width, height, err = imageSize(ctx, path)
 		if err == nil && int64(width)*int64(height) > maxPixels {
 			err = errNoThumbnail
@@ -126,7 +132,7 @@ func makeThumbnail(ctx context.Context, dir, path, out string) error {
 	defer os.RemoveAll(tmp)
 
 	made := filepath.Join(tmp, "image.png")
-	if pdf {
+	if k == kindPDF || k == kindOffice {
 		if _, _, err := runTool(ctx, thumbTimeout, 4096, nil, "qlmanage", "-t", "-s", strconv.Itoa(thumbPixels), "-o", tmp, path); err != nil {
 			return err
 		}
@@ -308,7 +314,8 @@ func removeTmp(dir string) {
 		return
 	}
 	for _, d := range dirents {
-		if d.Type().IsRegular() && (d.Name() == "image.png" || strings.HasSuffix(strings.ToLower(d.Name()), ".pdf.png")) {
+		source, png := strings.CutSuffix(d.Name(), ".png")
+		if k := kindOf(source); d.Type().IsRegular() && png && (source == "image" || k == kindPDF || k == kindOffice) {
 			os.Remove(filepath.Join(dir, d.Name()))
 		}
 	}

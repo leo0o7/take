@@ -35,7 +35,9 @@ var kinds = map[string]kind{
 	".tbz2": kindArchive, ".txz": kindArchive,
 
 	".doc": kindOffice, ".docx": kindOffice, ".xls": kindOffice, ".xlsx": kindOffice,
-	".ppt": kindOffice, ".pptx": kindOffice,
+	".ppt": kindOffice, ".pptx": kindOffice, ".odt": kindOffice, ".ods": kindOffice,
+	".odp": kindOffice, ".pages": kindOffice, ".numbers": kindOffice, ".key": kindOffice,
+	".rtf": kindOffice,
 }
 
 func kindOf(name string) kind {
@@ -60,7 +62,7 @@ type previewer struct {
 	out        io.Writer
 	cols, rows int
 	graphics   bool
-	textMode   bool // show the text of PDFs rather than the page
+	textMode   bool // show the text of documents rather than the page
 	cache      string
 }
 
@@ -81,6 +83,12 @@ func (p *previewer) show(ctx context.Context, file entry) {
 		}
 	case kindArchive:
 		if p.archive(ctx, file) {
+			return
+		}
+	case kindOffice:
+		// What is not the document its name claims, such as CSV called .xls
+		// or a private key called .key, may still be text.
+		if p.office(ctx, file, info.Size()) || p.text(ctx, file) {
 			return
 		}
 	case kindOther:
@@ -135,6 +143,42 @@ func (p *previewer) pdf(ctx context.Context, file entry, bytes int64) {
 	default:
 		fmt.Fprint(p.out, "no text in this PDF")
 	}
+}
+
+// office shows a document's first page or its text. It reports false, having
+// printed nothing, if the file is not what its extension says.
+func (p *previewer) office(ctx context.Context, file entry, bytes int64) bool {
+	doc, err := openOffice(file.Path)
+	if err != nil {
+		return false
+	}
+	defer doc.Close()
+	header := strings.ToUpper(filepath.Ext(file.Name)[1:]) + " · " + size(bytes)
+	if p.graphics && hasText(file.Name) {
+		if p.textMode {
+			header += " · ctrl-p: page"
+		} else {
+			header += " · ctrl-p: text"
+		}
+	}
+	fmt.Fprintln(p.out, header)
+	textWanted := p.textMode && hasText(file.Name)
+	if !textWanted && p.image(ctx, file, p.rows-1) {
+		return true
+	}
+
+	text, err := officeText(ctx, doc, file.Path)
+	switch {
+	case strings.TrimSpace(text) != "":
+		fmt.Fprint(p.out, text)
+	case err == nil:
+		fmt.Fprint(p.out, "no text in this file")
+	// Better the page than nothing, if it was the text that was asked for.
+	case textWanted && p.image(ctx, file, p.rows-1):
+	case !p.text(ctx, file):
+		p.details(file)
+	}
+	return true
 }
 
 // text shows the start of a file, if it is a text file.
@@ -197,14 +241,14 @@ func (p *previewer) details(file entry) {
 		printable(file.Name), kind, size(info.Size()), info.ModTime().Format(date), file.Added.Local().Format(date))
 }
 
-// textFlag exists while PDFs are shown as text. It is a file of its own so that
+// textFlag exists while documents are shown as text. It is a file of its own so that
 // toggling cannot race with the session being saved.
 func textFlag(sessionPath string) string {
 	return filepath.Join(filepath.Dir(sessionPath), "text")
 }
 
 func (s *session) toggleText(sessionPath string, args []string) error {
-	if file, ok := s.current(args); !ok || kindOf(file.Name) != kindPDF {
+	if file, ok := s.current(args); !ok || !hasText(file.Name) {
 		return nil
 	}
 	flag := textFlag(sessionPath)

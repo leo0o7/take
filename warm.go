@@ -30,7 +30,7 @@ func startWarming(ctx context.Context, dir string, files []entry) (stop func()) 
 		}
 		defer close(next)
 		for _, f := range files[:min(len(files), warmFiles)] {
-			if k := kindOf(f.Name); k != kindPDF && k != kindImage {
+			if k := kindOf(f.Name); k != kindPDF && k != kindImage && k != kindOffice {
 				continue
 			}
 			select {
