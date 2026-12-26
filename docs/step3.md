@@ -6,8 +6,8 @@ No "extract and enter": `take` never changes the shell's directory.
 ## Keys (all go through the existing name prompt, which says which action is pending)
 - Ctrl-Y: copy. The source stays in Downloads; metadata kept; never overwrite.
 - Ctrl-O: move, then open. Text, Markdown and code open in `$EDITOR` (default nvim)
-  in the pane `take` was run from, after the picker has closed. Everything else opens
-  with macOS `open`. Text detection comes first, so downloaded scripts
+  in the pane `take` was run from, after the picker has closed. Only known document, media and
+  archive types open with macOS `open`; anything else is moved and not opened. Text detection comes first, so downloaded scripts
   (.command, .sh, ...) are edited, never run. Never `open` anything executable.
 - Ctrl-X: extract a ZIP into a new folder here (name prompt prefilled from the
   archive name), then move the ZIP to the Trash, only after complete success.
