@@ -1,0 +1,100 @@
+// Command take moves a recently downloaded file into the current directory.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+)
+
+const usage = `usage: take [--inline]   pick a download and move it here
+       take undo         reverse the most recent import
+       take undo --skip  discard the latest history entry without moving anything`
+
+func main() {
+	err := run(os.Args[1:])
+	switch {
+	case errors.Is(err, errCancelled):
+		os.Exit(130)
+	case err != nil:
+		fmt.Fprintln(os.Stderr, "take:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	inline := false
+	if len(args) > 0 {
+		switch {
+		case strings.HasPrefix(args[0], "__"):
+			return hidden(args[0], args[1:], os.Stdout)
+		case len(args) == 1 && args[0] == "undo":
+			r, err := undo()
+			if err != nil {
+				return err
+			}
+			fmt.Printf("restored %s to %s\n", short(r.To), short(r.From))
+			return nil
+		case len(args) == 2 && args[0] == "undo" && args[1] == "--skip":
+			r, err := skipUndo()
+			if err != nil {
+				return err
+			}
+			fmt.Printf("discarded the history entry %s -> %s; no files were touched\n", short(r.From), short(r.To))
+			return nil
+		case len(args) == 1 && args[0] == "--inline":
+			inline = true
+		case len(args) == 1 && (args[0] == "-h" || args[0] == "--help"):
+			fmt.Println(usage)
+			return nil
+		default:
+			return errors.New("unknown arguments\n" + usage)
+		}
+	}
+
+	source, err := sourceDir()
+	if err != nil {
+		return err
+	}
+	dest, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	files, err := listFiles(source)
+	if err != nil {
+		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("no files in %s", short(source))
+	}
+	file, name, err := pick(files, dest, inline)
+	if err != nil {
+		return err
+	}
+	return takeFile(file, filepath.Join(dest, name))
+}
+
+func sourceDir() (string, error) {
+	if dir := os.Getenv("TAKE_DIR"); dir != "" {
+		return filepath.Abs(dir)
+	}
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, "Downloads"), err
+}
+
+func takeFile(file entry, dst string) error {
+	info, err := os.Lstat(file.Path)
+	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Ino != file.Inode {
+		return fmt.Errorf("%s was removed or replaced while you were choosing", short(file.Path))
+	}
+	if err := importFile(file.Path, dst); errors.Is(err, errExists) {
+		return fmt.Errorf("not moved: %s already exists", short(dst))
+	} else if err != nil {
+		return err
+	}
+	fmt.Printf("moved %s -> %s\n", short(file.Path), short(dst))
+	return nil
+}
