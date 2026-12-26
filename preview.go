@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -131,7 +130,7 @@ func (p *previewer) pdf(ctx context.Context, file entry, bytes int64) {
 	switch {
 	case strings.TrimSpace(text) != "":
 		fmt.Fprint(p.out, text)
-	case errors.Is(err, exec.ErrNotFound) || err != nil:
+	case err != nil:
 		p.details(file)
 	default:
 		fmt.Fprint(p.out, "no text in this PDF")
@@ -204,7 +203,10 @@ func textFlag(sessionPath string) string {
 	return filepath.Join(filepath.Dir(sessionPath), "text")
 }
 
-func toggleText(sessionPath string) error {
+func (s *session) toggleText(sessionPath string, args []string) error {
+	if file, ok := s.current(args); !ok || kindOf(file.Name) != kindPDF {
+		return nil
+	}
 	flag := textFlag(sessionPath)
 	if err := os.Remove(flag); !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -212,19 +214,28 @@ func toggleText(sessionPath string) error {
 	return os.WriteFile(flag, nil, 0o600)
 }
 
-// preview implements __preview. While naming, it stays on the chosen file
-// wherever the cursor is.
-func (s *session) preview(sessionPath string, args []string, out io.Writer) error {
+// current is the file being previewed: the chosen one while naming, wherever
+// the cursor is, and otherwise the one at the index fzf passed.
+func (s *session) current(args []string) (entry, bool) {
 	n := s.Chosen
 	if n < 0 {
 		// {n} is empty when nothing matches.
 		if len(args) != 1 {
-			return nil
+			return entry{}, false
 		}
 		var err error
 		if n, err = strconv.Atoi(args[0]); err != nil || n < 0 || n >= len(s.Files) {
-			return nil
+			return entry{}, false
 		}
+	}
+	return s.Files[n], true
+}
+
+// preview implements __preview.
+func (s *session) preview(sessionPath string, args []string, out io.Writer) error {
+	file, ok := s.current(args)
+	if !ok {
+		return nil
 	}
 	p := &previewer{out: out, graphics: os.Getenv(graphicsEnv) == "1"}
 	p.cols, _ = strconv.Atoi(os.Getenv("FZF_PREVIEW_COLUMNS"))
@@ -234,6 +245,6 @@ func (s *session) preview(sessionPath string, args []string, out io.Writer) erro
 	if p.cache, err = cacheDir(); err != nil {
 		p.graphics = false
 	}
-	p.show(context.Background(), s.Files[n])
+	p.show(context.Background(), file)
 	return nil
 }

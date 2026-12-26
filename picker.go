@@ -99,7 +99,7 @@ func hidden(cmd string, args []string, out io.Writer) error {
 	case "__preview":
 		return s.preview(path, args, out)
 	case "__toggle":
-		return toggleText(path)
+		return s.toggleText(path, args)
 	case "__header":
 		fmt.Fprint(out, s.header(os.Getenv("FZF_QUERY")))
 		return nil
@@ -223,7 +223,7 @@ func pick(files []entry, dest string, inline bool) (entry, string, error) {
 	}
 
 	// Ending take from outside must also end fzf and the background work.
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	if graphics == "1" {
 		defer startWarming(ctx, cache, files)()
@@ -242,7 +242,7 @@ func pick(files []entry, dest string, inline bool) (entry, string, error) {
 		// A narrow preview moves below the list.
 		// No scroll counter: it would cover the corner of a full-height image.
 		"--preview-window=right,60%,noinfo,<50(down,60%,noinfo)",
-		`--bind=ctrl-p:execute-silent("$TAKE_BIN" __toggle)+refresh-preview`,
+		`--bind=ctrl-p:execute-silent("$TAKE_BIN" __toggle {n})+refresh-preview`,
 	)...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = time.Second

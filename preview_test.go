@@ -272,3 +272,159 @@ func TestPreviewStaysOnTheChosenFile(t *testing.T) {
 		t.Errorf("naming: %q", got)
 	}
 }
+
+// fakeTool puts a shell script in place of a tool on the PATH.
+func fakeTool(t *testing.T, bin, name, script string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestThumbnailsOfPDFs(t *testing.T) {
+	const succeed = `: > "$5/x.pdf.png"`
+	for _, c := range []struct {
+		name, pdfinfo string
+		made          bool
+	}{
+		{"readable", "exit 0", true},
+		{"broken", `echo "Syntax Error: Couldn't read xref table" >&2; exit 1`, false},
+		{"password", `echo "Command Line Error: Incorrect password" >&2; exit 1`, true},
+		{"no pdfinfo", "", true},
+	} {
+		bin, dir := t.TempDir(), t.TempDir()
+		t.Setenv("PATH", bin)
+		if c.pdfinfo != "" {
+			fakeTool(t, bin, "pdfinfo", c.pdfinfo)
+		}
+		ran := filepath.Join(dir, "ran")
+		fakeTool(t, bin, "qlmanage", "echo >> '"+ran+"'; "+succeed)
+		path := filepath.Join(dir, "a.pdf")
+		write(t, path, "x")
+		_, err := thumbnail(context.Background(), filepath.Join(dir, "cache"), path)
+		if _, statErr := os.Stat(ran); (err == nil) != c.made || (statErr == nil) != c.made {
+			t.Errorf("%s: %v, qlmanage %v", c.name, err, statErr)
+		}
+	}
+}
+
+func TestFailedThumbnailsAreRemembered(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
+	ran, path, cache := filepath.Join(dir, "ran"), filepath.Join(dir, "a.pdf"), filepath.Join(dir, "cache")
+	write(t, path, "x")
+	try := func() int {
+		if _, err := thumbnail(context.Background(), cache, path); err == nil {
+			t.Fatal("no error")
+		}
+		data, _ := os.ReadFile(ran)
+		return len(data)
+	}
+	// Neither a missing tool nor one killed from outside is remembered.
+	try()
+	fakeTool(t, bin, "qlmanage", "echo >> '"+ran+"'; kill -INT $$")
+	try()
+	if n := try(); n != 2 {
+		t.Errorf("after being killed: ran %d times", n)
+	}
+	fakeTool(t, bin, "qlmanage", "echo >> '"+ran+"'")
+	try()
+	if n := try(); n != 3 {
+		t.Errorf("after failing: ran %d times", n)
+	}
+	// A changed file is tried again.
+	write(t, path, "changed")
+	if n := try(); n != 4 {
+		t.Errorf("changed file: ran %d times", n)
+	}
+	markers, _ := filepath.Glob(filepath.Join(cache, "take-*"+failedExt))
+	if len(markers) != 2 || !cacheName.MatchString(filepath.Base(markers[0])) {
+		t.Errorf("markers: %v", markers)
+	}
+	prune(cache, 0, 0)
+	if left, _ := filepath.Glob(filepath.Join(cache, "*")); len(left) != 0 {
+		t.Errorf("not pruned: %v", left)
+	}
+}
+
+func TestPruneLeavesOtherDirectoriesAlone(t *testing.T) {
+	dir := t.TempDir()
+	keep := []string{
+		"take-tmp-photos/image.png", // not a name MkdirTemp makes
+		"take-tmp-123/holiday.png",  // such a name, holding something else
+	}
+	drop := []string{"take-tmp-456/image.png", "take-tmp-456/doc.pdf.png"}
+	old := time.Now().Add(-2 * time.Hour)
+	for _, name := range append(keep, drop...) {
+		os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o700)
+		write(t, filepath.Join(dir, name), "x")
+		os.Chtimes(filepath.Join(dir, filepath.Dir(name)), old, old)
+	}
+	prune(dir, 10, 1<<20)
+	for _, name := range keep {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "take-tmp-456")); err == nil {
+		t.Error("the leftover directory stayed")
+	}
+}
+
+func TestImageSizeLimits(t *testing.T) {
+	need(t, "sips")
+	dir := t.TempDir()
+	for _, c := range []struct{ w, h, wantW, wantH int }{
+		{300, 100, 300, 100},    // not enlarged
+		{2400, 1200, 1200, 600}, // shrunk
+	} {
+		path := filepath.Join(dir, fmt.Sprintf("%d.png", c.w))
+		writePNG(t, path, c.w, c.h)
+		thumb, err := thumbnail(context.Background(), dir, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(thumb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := png.DecodeConfig(f)
+		f.Close()
+		if err != nil || cfg.Width != c.wantW || cfg.Height != c.wantH {
+			t.Errorf("%dx%d gave %dx%d, %v", c.w, c.h, cfg.Width, cfg.Height, err)
+		}
+	}
+
+	// One of more than maxPixels is refused.
+	path := filepath.Join(dir, "huge.png")
+	var b bytes.Buffer
+	if err := (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&b, image.NewGray(image.Rect(0, 0, 13000, 13000))); err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, b.String())
+	if got := shown(t, path, previewer{graphics: true}); !strings.Contains(got, "PNG file") {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestToggleOnlyOnPDFs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	s := &session{Chosen: -1, Files: []entry{{Name: "a.txt"}, {Name: "b.pdf"}}}
+	toggled := func(args ...string) bool {
+		if err := s.toggleText(path, args); err != nil {
+			t.Fatal(err)
+		}
+		_, err := os.Stat(textFlag(path))
+		return err == nil
+	}
+	if toggled("0") || toggled() {
+		t.Error("toggled away from a PDF")
+	}
+	if !toggled("1") || !toggled("0") || toggled("1") {
+		t.Error("toggling a PDF")
+	}
+	s.Chosen = 1
+	if !toggled("0") {
+		t.Error("toggling while naming a PDF")
+	}
+}
