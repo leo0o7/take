@@ -35,7 +35,9 @@ var kinds = map[string]kind{
 	".tbz2": kindArchive, ".txz": kindArchive,
 
 	".doc": kindOffice, ".docx": kindOffice, ".xls": kindOffice, ".xlsx": kindOffice,
-	".ppt": kindOffice, ".pptx": kindOffice,
+	".ppt": kindOffice, ".pptx": kindOffice, ".odt": kindOffice, ".ods": kindOffice,
+	".odp": kindOffice, ".pages": kindOffice, ".numbers": kindOffice, ".key": kindOffice,
+	".rtf": kindOffice,
 }
 
 func kindOf(name string) kind {
@@ -55,12 +57,16 @@ const (
 	toolTimeout  = 3 * time.Second
 )
 
+// How long a document with text waits for its page before showing the text. A
+// variable so that tests can lower it.
+var foregroundTimeout = 3 * time.Second
+
 // previewer draws one file into the preview window.
 type previewer struct {
 	out        io.Writer
 	cols, rows int
 	graphics   bool
-	textMode   bool // show the text of PDFs rather than the page
+	textMode   bool // show the text of documents rather than the page
 	cache      string
 }
 
@@ -83,6 +89,12 @@ func (p *previewer) show(ctx context.Context, file entry) {
 		if p.archive(ctx, file) {
 			return
 		}
+	case kindOffice:
+		// What is not the document its name claims, such as CSV called .xls
+		// or a private key called .key, may still be text.
+		if p.office(ctx, file, info.Size()) || p.text(ctx, file) {
+			return
+		}
 	case kindOther:
 		if p.text(ctx, file) {
 			return
@@ -97,6 +109,15 @@ func (p *previewer) image(ctx context.Context, file entry, rows int) bool {
 	}
 	thumb, err := thumbnail(ctx, p.cache, file.Path)
 	return err == nil && drawImage(p.out, thumb, p.cols, rows) == nil
+}
+
+// page draws the first page of a document whose text can be shown instead, and
+// so does not wait as long for it. Running out of this time is not remembered
+// as a failure.
+func (p *previewer) page(ctx context.Context, file entry) bool {
+	ctx, cancel := context.WithTimeout(ctx, foregroundTimeout)
+	defer cancel()
+	return p.image(ctx, file, p.rows-1)
 }
 
 var pageCount = regexp.MustCompile(`(?m)^Pages:\s+(\d+)$`)
@@ -121,7 +142,7 @@ func (p *previewer) pdf(ctx context.Context, file entry, bytes int64) {
 		}
 	}
 	fmt.Fprintln(p.out, header)
-	if !p.textMode && p.image(ctx, file, p.rows-1) {
+	if !p.textMode && p.page(ctx, file) {
 		return
 	}
 
@@ -135,6 +156,48 @@ func (p *previewer) pdf(ctx context.Context, file entry, bytes int64) {
 	default:
 		fmt.Fprint(p.out, "no text in this PDF")
 	}
+}
+
+// office shows a document's first page or its text. It reports false, having
+// printed nothing, if the file is not what its extension says.
+func (p *previewer) office(ctx context.Context, file entry, bytes int64) bool {
+	doc, err := openOffice(file.Path)
+	if err != nil {
+		return false
+	}
+	defer doc.Close()
+	header := strings.ToUpper(doc.format) + " · " + size(bytes)
+	hasText := doc.hasText()
+	if p.graphics && hasText {
+		if p.textMode {
+			header += " · ctrl-p: page"
+		} else {
+			header += " · ctrl-p: text"
+		}
+	}
+	fmt.Fprintln(p.out, header)
+	switch {
+	case !hasText:
+		if !p.image(ctx, file, p.rows-1) && !p.text(ctx, file) {
+			p.details(file)
+		}
+		return true
+	case !p.textMode && p.page(ctx, file):
+		return true
+	}
+
+	text, err := officeText(ctx, doc, file.Path)
+	switch {
+	case strings.TrimSpace(text) != "":
+		fmt.Fprint(p.out, text)
+	case err == nil:
+		fmt.Fprint(p.out, "no text in this file")
+	// Better the page than nothing, if it was the text that was asked for.
+	case p.textMode && p.page(ctx, file):
+	case !p.text(ctx, file):
+		p.details(file)
+	}
+	return true
 }
 
 // text shows the start of a file, if it is a text file.
@@ -197,14 +260,14 @@ func (p *previewer) details(file entry) {
 		printable(file.Name), kind, size(info.Size()), info.ModTime().Format(date), file.Added.Local().Format(date))
 }
 
-// textFlag exists while PDFs are shown as text. It is a file of its own so that
+// textFlag exists while documents are shown as text. It is a file of its own so that
 // toggling cannot race with the session being saved.
 func textFlag(sessionPath string) string {
 	return filepath.Join(filepath.Dir(sessionPath), "text")
 }
 
 func (s *session) toggleText(sessionPath string, args []string) error {
-	if file, ok := s.current(args); !ok || kindOf(file.Name) != kindPDF {
+	if file, ok := s.current(args); !ok || !hasText(file) {
 		return nil
 	}
 	flag := textFlag(sessionPath)

@@ -353,7 +353,7 @@ func TestPruneLeavesOtherDirectoriesAlone(t *testing.T) {
 		"take-tmp-photos/image.png", // not a name MkdirTemp makes
 		"take-tmp-123/holiday.png",  // such a name, holding something else
 	}
-	drop := []string{"take-tmp-456/image.png", "take-tmp-456/doc.pdf.png"}
+	drop := []string{"take-tmp-456/image.png", "take-tmp-456/doc.pdf.png", "take-tmp-456/a.DOCX.png"}
 	old := time.Now().Add(-2 * time.Hour)
 	for _, name := range append(keep, drop...) {
 		os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o700)
