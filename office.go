@@ -26,7 +26,7 @@ import (
 var (
 	maxOfficeBytes    int64  = 4 << 30
 	maxOfficeExpanded uint64 = 8 << 30
-	maxOfficeXML      uint64 = 150 << 20
+	maxOfficeXML      uint64 = 40 << 20
 	maxFlatBytes      int64  = 500 << 20 // the old binary formats
 	maxTextutilBytes  int64  = 50 << 20
 	maxTextutilXML    uint64 = 20 << 20

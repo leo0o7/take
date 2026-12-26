@@ -73,7 +73,7 @@ func TestPresentationText(t *testing.T) {
 
 func TestHugeSpreadsheetIsBounded(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "big.xlsx")
-	writeXLSX(t, path, strings.Repeat(`<row><c r="A1" t="inlineStr"><is><t>x</t></is></c></row>`, 1_000_000))
+	writeXLSX(t, path, strings.Repeat(`<row><c r="A1" t="inlineStr"><is><t>x</t></is></c></row>`, 500_000))
 	start := time.Now()
 	got := shown(t, path, previewer{})
 	if n := strings.Count(got, "\n"); n > previewLines+1 || time.Since(start) > toolTimeout {

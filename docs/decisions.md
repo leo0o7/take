@@ -37,6 +37,6 @@ Still open: overall architecture (pending the image preview test).
 ## Office previews: memory
 `qlmanage -t` renders in its own process, and for docx needs about 20 times the
 size of the XML: 20 MB of XML peaked at 0.5 GB, 60 MB at 1.5 GB and 150 MB at
-3 GB, none finishing within 8 s. `take` refuses XML over 150 MB, checked by
-expanding it. Lowering `maxOfficeXML` would lower the peak. The check follows the
+3 GB, none finishing within 8 s. `take` refuses XML over 40 MB (peak about 1 GB), checked by
+expanding it. The check follows the
 ZIP's central directory, not the local headers, and pictures are not expanded.

@@ -88,7 +88,7 @@ details.
 
 Where there is text, a page that takes over 3 seconds gives way to it. Elsewhere
 Quick Look gets up to 8 seconds, and a failure is remembered. Documents whose
-XML expands to more than 150 MB are not handed to it at all (pictures and film
+XML expands to more than 40 MB are not handed to it at all (pictures and film
 do not count), and background preparation draws one Office document at a time.
 
 Pictures need Ghostty or kitty, and inside tmux `set -g allow-passthrough on`.
