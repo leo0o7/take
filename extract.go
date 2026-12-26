@@ -507,5 +507,5 @@ func (r record) undoExtract() error {
 
 func trashDenied(err error) error {
 	return fmt.Errorf("macOS does not allow taking the ZIP out of the Trash (%w).\n"+
-		"Give your terminal Full Disk Access in System Settings, or use Put Back in Finder", err)
+		"Give your terminal Full Disk Access in System Settings, or drag the ZIP out of the Trash in Finder", err)
 }

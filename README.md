@@ -57,7 +57,7 @@ then nothing is left behind.
 `take undo` reverses a move by moving the file back, a copy by moving the copy to
 the Trash, and an extraction by taking the ZIP out of the Trash again and moving
 the folder there. macOS may only allow the last if the terminal has Full Disk
-Access; otherwise use Put Back in Finder. `TAKE_TRASH_DIR` replaces the Trash
+Access; otherwise drag the ZIP out of the Trash yourself. `TAKE_TRASH_DIR` replaces the Trash
 with a plain folder.
 
 It refuses, with the reason, if the imported file is not there or appears
