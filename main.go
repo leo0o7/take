@@ -79,8 +79,11 @@ func run(args []string) error {
 
 // undone says what undoing r did.
 func undone(r record) string {
-	if r.Kind == recordCopy {
+	switch r.Kind {
+	case recordCopy:
 		return fmt.Sprintf("moved the copy %s to the Trash", short(r.To))
+	case recordExtract:
+		return fmt.Sprintf("restored %s and moved %s to the Trash", short(r.From), short(r.To))
 	}
 	return fmt.Sprintf("restored %s to %s", short(r.To), short(r.From))
 }

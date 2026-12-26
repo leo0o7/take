@@ -15,8 +15,9 @@ import (
 
 // Kinds of import. Entries without a kind are moves.
 const (
-	recordMove = ""
-	recordCopy = "copy"
+	recordMove    = ""
+	recordCopy    = "copy"
+	recordExtract = "extract"
 )
 
 // record is one import. Size and ModTime describe the imported file as it was
@@ -28,6 +29,10 @@ type record struct {
 	To      string    `json:"to"`
 	Size    int64     `json:"size"`
 	ModTime time.Time `json:"mtime"`
+
+	// For an extraction, Size and ModTime describe the ZIP at From, and:
+	Trashed string `json:"trashed,omitempty"` // where the ZIP is in the Trash
+	Tree    string `json:"tree,omitempty"`    // fingerprint of the folder To
 }
 
 // history is the log of imports, one JSON record per line, locked while open.
@@ -86,7 +91,7 @@ func (h *history) read() ([]record, error) {
 		if err == nil && (!filepath.IsAbs(r.From) || !filepath.IsAbs(r.To)) {
 			err = errors.New("an entry has no paths")
 		}
-		if err == nil && r.Kind != recordMove && r.Kind != recordCopy {
+		if err == nil && r.Kind != recordMove && r.Kind != recordCopy && r.Kind != recordExtract {
 			err = errors.New("an entry is of an unknown kind")
 		}
 		if err != nil {
@@ -205,40 +210,47 @@ func undo() (record, error) {
 	refuse := func(format string, args ...any) (record, error) {
 		return r, fmt.Errorf("not undone: "+format+"\nThe entry is kept; `take undo --skip` discards it.", args...)
 	}
-	info, err := os.Lstat(r.To)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return refuse("%s is not there (moved, deleted, or on a volume that is not mounted)", short(r.To))
-	case err != nil:
-		return refuse("%w", err)
-	case !r.unchanged(info):
-		return refuse("%s appears to have changed since it was imported", short(r.To))
+	reverse := r.undoFile
+	if r.Kind == recordExtract {
+		reverse = r.undoExtract
 	}
-
-	var done string
-	switch r.Kind {
-	case recordCopy:
-		if _, err := trash(r.To); err != nil {
-			return refuse("could not move %s to the Trash: %w", short(r.To), err)
-		}
-		done = "moved " + short(r.To) + " to the Trash"
-	default:
-		if _, err := os.Stat(filepath.Dir(r.From)); errors.Is(err, fs.ErrNotExist) {
-			return refuse("the original folder %s no longer exists", short(filepath.Dir(r.From)))
-		}
-		err = move(r.To, r.From)
-		if errors.Is(err, errExists) {
-			return refuse("%s is occupied", short(r.From))
-		} else if err != nil {
-			return refuse("%w", err)
-		}
-		done = "restored " + short(r.To) + " to " + short(r.From)
+	if err := reverse(); err != nil {
+		return refuse("%w", err)
 	}
 	if err := h.write(rest); err != nil {
 		return r, fmt.Errorf("%s, but the history could not be updated: %w\n"+
-			"It still lists this import; once that is fixed, `take undo --skip` removes it.", done, err)
+			"It still lists this import; once that is fixed, `take undo --skip` removes it.", undone(r), err)
 	}
 	return r, nil
+}
+
+// undoFile reverses a move or a copy.
+func (r record) undoFile() error {
+	info, err := os.Lstat(r.To)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("%s is not there (moved, deleted, or on a volume that is not mounted)", short(r.To))
+	case err != nil:
+		return err
+	case !r.unchanged(info):
+		return fmt.Errorf("%s appears to have changed since it was imported", short(r.To))
+	}
+	if r.Kind == recordCopy {
+		if _, err := trash(r.To); err != nil {
+			return fmt.Errorf("could not move %s to the Trash: %w", short(r.To), err)
+		}
+		return nil
+	}
+	if _, err := os.Stat(filepath.Dir(r.From)); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the original folder %s no longer exists", short(filepath.Dir(r.From)))
+	}
+	err = move(r.To, r.From)
+	if errors.Is(err, errExists) {
+		return fmt.Errorf("%s is occupied", short(r.From))
+	} else if err != nil {
+		return err
+	}
+	return nil
 }
 
 // skipUndo discards the most recent entry without touching any file.
