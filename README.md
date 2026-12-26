@@ -24,15 +24,19 @@ unfunction take
 take            # pick a file from ~/Downloads and move it here
 take --inline   # inside tmux, run in the pane instead of a popup
 take undo       # reverse the most recent import; repeat to go further back
+take undo --skip   # forget the latest import instead
 ```
 
 The newest files come first. Enter picks a file and suggests a name; Enter again
-accepts it, Esc goes back to the list. A typed name is used as it is, with the
-original extension added if it has none. Nothing is ever overwritten.
+accepts it, Esc goes back to the list. A typed name is used as it is, apart from
+surrounding spaces, with the original extension added if it has none; the header
+shows the resulting name as you type. Nothing is ever overwritten.
 
-`take undo` refuses if the original path is occupied. If the imported file is
-gone or has changed, it says so and drops that import from the history, so that
-earlier ones can still be undone.
+`take undo` refuses, with the reason, if the imported file is not there or
+appears changed, or if the original folder is gone or the path is occupied. The
+entry stays in the history (the file may be on a volume that is not mounted).
+`take undo --skip` discards the latest entry without touching any file, which
+lets you reach the earlier ones.
 
 `TAKE_DIR` replaces `~/Downloads`. The history is kept in
 `$XDG_STATE_HOME/take/` (default `~/.local/state/take/`).
