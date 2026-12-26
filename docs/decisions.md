@@ -24,3 +24,12 @@ Still open: overall architecture (pending the image preview test).
 - Build order: (1) pick, move, name, undo; (2) previews; (3) copy, open, extract;
   (4) Office files and polish. One branch per step, merged after it has been tried.
 - Later, if missed: multi-select, importing folders.
+
+## Office previews: remote references (tested on macOS 15.6.1)
+- Tested with generated documents pointing at a logging server on 127.0.0.1.
+- `textutil` left to guess the format renders HTML renamed `.doc` or `.docx` and
+  fetches its images and stylesheets. With `-format` forced it did not fetch.
+  `take` always forces it, and only after checking the file's content.
+- `qlmanage -t` made no requests for docx, xlsx, pptx, odt, rtf, or HTML,
+  MHTML, WordML and webarchive content under `.doc`, `.xls` or `.rtf`.
+  This is observed behaviour of the system, not something `take` enforces.

@@ -74,13 +74,22 @@ lets you reach the earlier ones.
 ## Previews
 
 The highlighted file is previewed beside the list, or below it when there is
-little room: the first page of a PDF, pictures, the start of a text file, the
-listing of a ZIP or tar archive, and otherwise type, size and dates. Ctrl-P
-switches PDFs between the page and its text (so use Ctrl-K to move up).
+little room: the first page of a PDF or an Office, OpenDocument, iWork or RTF
+document, pictures, the start of a text file, the listing of a ZIP or tar
+archive, and otherwise type, size and dates. Ctrl-P switches documents between
+the page and its text (so use Ctrl-K to move up).
+
+Document pages come from Quick Look. Text is available for PDF, doc, docx, odt,
+rtf (through `textutil`), xlsx and pptx (read directly; spreadsheets show stored
+values, so dates appear as numbers). Other documents stay on the page. A file
+whose content does not match its extension is shown as text or as details. If
+Quick Look cannot draw a document, the first preview may wait up to 8 seconds
+before falling back; this is remembered.
 
 Pictures need Ghostty or kitty, and inside tmux `set -g allow-passthrough on`.
-Elsewhere PDFs show as text and pictures as file details. `TAKE_IMAGES=1` or `0`
-overrides the detection. Inline, the picker takes 80% of the terminal's height.
+Elsewhere documents show as text where possible, and pictures as file details.
+`TAKE_IMAGES=1` or `0` overrides the detection. Inline, the picker takes 80% of
+the terminal's height.
 
 Thumbnails are kept in `~/Library/Caches/take` (`TAKE_CACHE_DIR` overrides),
 at most 300 files or 200 MB.
