@@ -135,3 +135,7 @@ terminal has Full Disk Access. otherwise drag the ZIP back yourself and run
 `take undo` again.
 
 </details>
+
+---
+
+[MIT](LICENSE)
