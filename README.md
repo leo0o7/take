@@ -44,21 +44,25 @@ prompt says which:
 | Ctrl-X | extract a ZIP into a new folder, then move the ZIP to the Trash |
 
 Ctrl-O opens text, Markdown, code and scripts in `$EDITOR` (default `nvim`), in
-the pane `take` was run from, and everything else with `open`. It never opens
-anything that could run: programs, installer packages, Finder aliases and other
-executable files are moved but not opened. `TAKE_OPENER` replaces `open`.
+the pane `take` was run from. Of the rest it hands only known documents to
+`open`: PDF, RTF and EPUB, pictures, audio and video, Office, OpenDocument and
+iWork files, and archives and disk images. Anything else (programs, installer
+packages, Finder aliases, macro-enabled Office files, unknown types) is moved
+but not opened. HTML is edited as text and never opened in a browser.
+`TAKE_OPENER` replaces `open`.
 
 Ctrl-X reads ZIP files only, and not encrypted ones. A single folder at the top
 of the archive is not nested in the new one, `__MACOSX` and `.DS_Store` are
-left out, and quarantine is kept. An archive that would write outside the folder,
-is damaged, or would expand beyond 20 GiB or 100,000 entries is refused, and
-then nothing is left behind.
+left out, and quarantine is kept. Files that only the owner could read stay that
+way. An archive that would write outside the folder, is damaged, would expand
+beyond 20 GiB or 100,000 entries and folders, or nests folders more than 100
+deep or has paths over 1000 bytes, is refused, and then nothing is left behind.
 
 `take undo` reverses a move by moving the file back, a copy by moving the copy to
 the Trash, and an extraction by taking the ZIP out of the Trash again and moving
 the folder there. macOS may only allow the last if the terminal has Full Disk
-Access; otherwise drag the ZIP out of the Trash yourself. `TAKE_TRASH_DIR` replaces the Trash
-with a plain folder.
+Access; otherwise drag the ZIP from the Trash back to where it was, and run
+`take undo` again. `TAKE_TRASH_DIR` replaces the Trash with a plain folder.
 
 It refuses, with the reason, if the imported file is not there or appears
 changed, if anything in an extracted folder was changed or added, or if the

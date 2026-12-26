@@ -118,5 +118,5 @@ func takeFile(file entry, action, dst string) error {
 	if action != actionOpen {
 		return nil
 	}
-	return openFile(dst, info.Mode())
+	return openFile(dst)
 }
