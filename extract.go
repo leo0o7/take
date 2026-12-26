@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"compress/flate"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -26,6 +27,8 @@ var (
 )
 
 const (
+	maxDepth      = 100  // folders within folders
+	maxPathBytes  = 1000 // PATH_MAX is 1024, and the folder has a path too
 	maxLinkTarget = 4096
 	zipEncrypted  = 0x1 // general purpose flag bit
 )
@@ -34,7 +37,12 @@ const (
 type zipEntry struct {
 	parts []string // path inside the destination folder
 	file  *zip.File
+	mode  fs.FileMode
 }
+
+// Systems whose archivers may separate folders with backslashes: FAT, NTFS
+// (10 by the specification, 11 in common use) and VFAT.
+var backslashCreators = []uint16{0, 10, 11, 14}
 
 // Folders with these extensions are one thing to macOS, so their contents are
 // not spread into the destination folder.
@@ -45,7 +53,17 @@ var bundleExts = []string{".app", ".bundle", ".framework", ".plugin", ".kext", "
 var cp437 = []rune("ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐" +
 	"└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0")
 
-func zipName(name string) string {
+// zipName returns an entry's name in UTF-8 and with "/" between folders. It
+// must be applied before the path is checked.
+func zipName(f *zip.File) string {
+	name := decodeName(f.Name)
+	if slices.Contains(backslashCreators, f.CreatorVersion>>8) {
+		name = strings.ReplaceAll(name, `\`, "/")
+	}
+	return name
+}
+
+func decodeName(name string) string {
 	if utf8.ValidString(name) {
 		return name
 	}
@@ -63,13 +81,16 @@ func zipName(name string) string {
 // plan checks the whole archive before anything is written, and returns what to
 // create and how many bytes it takes.
 func plan(files []*zip.File) ([]zipEntry, int64, error) {
+	tooMany := fmt.Errorf("it has more than %d entries and folders", maxZipEntries)
 	if len(files) > maxZipEntries {
-		return nil, 0, fmt.Errorf("it has %d entries; the limit is %d", len(files), maxZipEntries)
+		return nil, 0, tooMany
 	}
 	var entries []zipEntry
+	// Folders count too, whether or not they have entries of their own.
+	folders, others := map[string]bool{}, 0
 	total := uint64(0)
 	for _, f := range files {
-		name := zipName(f.Name)
+		name := zipName(f)
 		if strings.HasPrefix(name, "/") || strings.ContainsRune(name, 0) {
 			return nil, 0, fmt.Errorf("it has an unsafe path: %s", printable(name))
 		}
@@ -88,10 +109,22 @@ func plan(files []*zip.File) ([]zipEntry, int64, error) {
 		}) {
 			continue
 		}
+		if len(parts) > maxDepth {
+			return nil, 0, fmt.Errorf("it has folders nested more than %d deep", maxDepth)
+		}
+		path := strings.Join(parts, "/")
+		if len(path) > maxPathBytes {
+			return nil, 0, fmt.Errorf("it has a path longer than %d bytes", maxPathBytes)
+		}
 		if f.Flags&zipEncrypted != 0 {
 			return nil, 0, errors.New("it is encrypted; open it in Finder instead")
 		}
-		switch mode := f.Mode(); {
+		mode := f.Mode()
+		// Not every archiver says so in the attributes.
+		if strings.HasSuffix(name, "/") {
+			mode = mode&fs.ModePerm | fs.ModeDir
+		}
+		switch {
 		case mode.IsDir():
 		case mode&fs.ModeSymlink != 0:
 			if f.UncompressedSize64 > maxLinkTarget {
@@ -104,13 +137,24 @@ func plan(files []*zip.File) ([]zipEntry, int64, error) {
 		default:
 			return nil, 0, fmt.Errorf("%s is not a file, folder or link", printable(name))
 		}
-		if !f.Mode().IsDir() {
+		folder := path
+		if !mode.IsDir() {
+			others++
+			folder = path[:max(strings.LastIndexByte(path, '/'), 0)]
 			if f.UncompressedSize64 > uint64(maxZipBytes) || total+f.UncompressedSize64 > uint64(maxZipBytes) {
 				return nil, 0, fmt.Errorf("it would expand to more than %s", size(maxZipBytes))
 			}
 			total += f.UncompressedSize64
 		}
-		entries = append(entries, zipEntry{parts: parts, file: f})
+		// A folder already counted has had its parents counted.
+		for folder != "" && !folders[folder] {
+			folders[folder] = true
+			folder = folder[:max(strings.LastIndexByte(folder, '/'), 0)]
+		}
+		if len(folders)+others > maxZipEntries {
+			return nil, 0, tooMany
+		}
+		entries = append(entries, zipEntry{parts: parts, file: f, mode: mode})
 	}
 	if len(entries) == 0 {
 		return nil, 0, errors.New("there is nothing in it")
@@ -123,7 +167,7 @@ func plan(files []*zip.File) ([]zipEntry, int64, error) {
 func stripTop(entries []zipEntry) []zipEntry {
 	top := entries[0].parts[0]
 	for _, e := range entries {
-		if e.parts[0] != top || len(e.parts) == 1 && !e.file.Mode().IsDir() {
+		if e.parts[0] != top || len(e.parts) == 1 && !e.mode.IsDir() {
 			return entries
 		}
 	}
@@ -132,9 +176,9 @@ func stripTop(entries []zipEntry) []zipEntry {
 	}
 	var inner []zipEntry
 	for _, e := range entries {
-		if len(e.parts) > 1 {
-			inner = append(inner, zipEntry{parts: e.parts[1:], file: e.file})
-		}
+		// The top folder's own entry stays, with no parts: it has the mode.
+		e.parts = e.parts[1:]
+		inner = append(inner, e)
 	}
 	return inner
 }
@@ -167,15 +211,23 @@ type unpacker struct {
 	ctx        context.Context
 	root       *os.Root // nothing is written outside it
 	quarantine []byte
+	made       map[string]bool // folders known to be real folders
 }
 
 // folder creates the folder at parts, one level at a time, and refuses to go
 // through anything but a real folder.
 func (u *unpacker) folder(parts []string) error {
 	for i := range parts {
+		if err := u.ctx.Err(); err != nil {
+			return err
+		}
 		path := filepath.Join(parts[:i+1]...)
+		if u.made[path] {
+			continue
+		}
 		err := u.root.Mkdir(path, 0o755)
 		if err == nil {
+			u.made[path] = true
 			if err = u.mark(path); err != nil {
 				return err
 			}
@@ -189,10 +241,30 @@ func (u *unpacker) folder(parts []string) error {
 			return err
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("%s is both a folder and something else", printable(path))
+			return clash(path)
 		}
+		u.made[path] = true
 	}
 	return nil
+}
+
+// clash says that two entries need the same name.
+func clash(path string) error {
+	return fmt.Errorf("two entries need the name %s (names differing only in case are the same here)", printable(path))
+}
+
+// perm returns the permissions for an entry. What the archive keeps from group
+// and others stays kept from them.
+func perm(mode fs.FileMode) fs.FileMode {
+	p := fs.FileMode(0o644)
+	if mode.IsDir() || mode&0o111 != 0 {
+		p = 0o755
+	}
+	// No bits at all means the archive did not say.
+	if mode&0o077 == 0 && mode&fs.ModePerm != 0 {
+		p &= 0o700
+	}
+	return p
 }
 
 func (u *unpacker) mark(path string) error {
@@ -226,13 +298,9 @@ func (u *unpacker) file(e zipEntry) error {
 		return err
 	}
 	defer in.Close()
-	perm := fs.FileMode(0o644)
-	if e.file.Mode()&0o111 != 0 {
-		perm = 0o755
-	}
-	out, err := u.root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	out, err := u.root.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm(e.mode))
 	if errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("two entries are named %s", printable(path))
+		return clash(path)
 	} else if err != nil {
 		return err
 	}
@@ -271,19 +339,26 @@ func (u *unpacker) link(e zipEntry) error {
 	if err := u.folder(e.parts[:len(e.parts)-1]); err != nil {
 		return err
 	}
-	return u.root.Symlink(string(target), path)
+	err = u.root.Symlink(string(target), path)
+	if errors.Is(err, fs.ErrExist) {
+		return clash(path)
+	}
+	return err
 }
 
 func (u *unpacker) unpack(entries []zipEntry) error {
-	var links []zipEntry
+	var links, private []zipEntry
 	for _, e := range entries {
 		if err := u.ctx.Err(); err != nil {
 			return err
 		}
 		var err error
-		switch mode := e.file.Mode(); {
+		switch mode := e.mode; {
 		case mode.IsDir():
 			err = u.folder(e.parts)
+			if perm(mode) != 0o755 {
+				private = append(private, e)
+			}
 		case mode&fs.ModeSymlink != 0:
 			links = append(links, e) // last, so that nothing is written through them
 		default:
@@ -295,6 +370,13 @@ func (u *unpacker) unpack(entries []zipEntry) error {
 	}
 	for _, e := range links {
 		if err := u.link(e); err != nil {
+			return err
+		}
+	}
+	// Only now, as the folders had to be written to. They stay ours to write.
+	for _, e := range private {
+		// With no parts, this is the destination folder itself.
+		if err := u.root.Chmod(filepath.Join(".", filepath.Join(e.parts...)), perm(e.mode)); err != nil {
 			return err
 		}
 	}
@@ -348,17 +430,19 @@ func extract(ctx context.Context, src, dst string) (tree string, err error) {
 	}
 	defer root.Close()
 
-	u := &unpacker{ctx: ctx, root: root, quarantine: mark}
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		return "", err
+	}
+	u := &unpacker{ctx: ctx, root: root, quarantine: mark, made: map[string]bool{}}
 	if err := u.unpack(entries); err != nil {
-		if errors.Is(err, zip.ErrChecksum) || errors.Is(err, zip.ErrFormat) || errors.Is(err, io.ErrUnexpectedEOF) {
+		var corrupt flate.CorruptInputError
+		if errors.Is(err, zip.ErrChecksum) || errors.Is(err, zip.ErrFormat) || errors.Is(err, io.ErrUnexpectedEOF) ||
+			errors.As(err, &corrupt) {
 			err = fmt.Errorf("it is damaged (%w)", err)
 		}
 		return "", err
 	}
 	if err := u.mark("."); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(tmp, 0o755); err != nil {
 		return "", err
 	}
 	if tree, err = fingerprint(tmp); err != nil {
@@ -377,12 +461,13 @@ func renameFolder(from, to string) error {
 		// Claim the name first; renaming onto our empty folder is then safe,
 		// and fails if anything has been put in it.
 		if err = os.Mkdir(to, 0o755); err == nil {
-			if err = os.Rename(from, to); err != nil {
+			// os.Rename refuses any existing folder, even an empty one.
+			if err = syscall.Rename(from, to); err != nil {
 				os.Remove(to)
 			}
 		}
 	}
-	if errors.Is(err, fs.ErrExist) {
+	if errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.ENOTEMPTY) {
 		return errExists
 	}
 	return err
@@ -468,34 +553,49 @@ func (r record) undoExtract() error {
 		return fmt.Errorf("something in %s was changed, added or removed", short(r.To))
 	}
 
-	// Without Trashed, the ZIP never left.
+	// The ZIP is in the Trash, unless it never went there, or has been put back
+	// by hand (which macOS may require).
 	zipAt := r.Trashed
-	if zipAt == "" {
+	if zipAt != "" {
+		if _, err := os.Lstat(zipAt); err != nil {
+			if back, berr := os.Lstat(r.From); berr == nil && r.unchanged(back) {
+				zipAt = ""
+			}
+		}
+	}
+	inTrash := zipAt != ""
+	if !inTrash {
 		zipAt = r.From
 	}
 	info, err := os.Lstat(zipAt)
 	switch {
 	case errors.Is(err, fs.ErrPermission):
-		return trashDenied(err)
+		return r.trashDenied(err)
+	case errors.Is(err, fs.ErrNotExist) && inTrash:
+		return fmt.Errorf("the ZIP is no longer at %s (was the Trash emptied?)\n"+
+			"If you still have it, put it back at %s, then run `take undo` again", short(zipAt), short(r.From))
 	case errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("the ZIP is no longer at %s (was the Trash emptied?)", short(zipAt))
+		return fmt.Errorf("the ZIP is no longer at %s", short(zipAt))
 	case err != nil:
 		return err
 	case !r.unchanged(info):
 		return fmt.Errorf("%s has changed", short(zipAt))
 	}
-	if r.Trashed != "" {
+	if inTrash {
+		if _, err := os.Stat(filepath.Dir(r.From)); errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("the original folder %s no longer exists", short(filepath.Dir(r.From)))
+		}
 		switch err := move(r.Trashed, r.From); {
 		case errors.Is(err, errExists):
 			return fmt.Errorf("%s is occupied", short(r.From))
 		case errors.Is(err, fs.ErrPermission):
-			return trashDenied(err)
+			return r.trashDenied(err)
 		case err != nil:
 			return err
 		}
 	}
 	if _, err := trash(r.To); err != nil {
-		if r.Trashed != "" {
+		if inTrash {
 			if back := move(r.From, r.Trashed); back != nil {
 				return fmt.Errorf("the ZIP is restored, but %s could not be moved to the Trash: %w", short(r.To), err)
 			}
@@ -505,7 +605,8 @@ func (r record) undoExtract() error {
 	return nil
 }
 
-func trashDenied(err error) error {
+func (r record) trashDenied(err error) error {
 	return fmt.Errorf("macOS does not allow taking the ZIP out of the Trash (%w).\n"+
-		"Give your terminal Full Disk Access in System Settings, or drag the ZIP out of the Trash in Finder", err)
+		"Drag it from the Trash back to %s, then run `take undo` again\n"+
+		"(or give your terminal Full Disk Access in System Settings)", err, short(r.From))
 }

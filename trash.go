@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"unsafe"
 )
 
@@ -34,6 +35,14 @@ func trash(path string) (string, error) {
 	to := filepath.Join(dir, stem+ext)
 	for n := 2; ; n++ {
 		err := renameExcl(path, to)
+		if errors.Is(err, syscall.ENOTSUP) {
+			// This stand-in can do without the guarantee against a race.
+			if _, err = os.Lstat(to); err == nil {
+				err = fs.ErrExist
+			} else if errors.Is(err, fs.ErrNotExist) {
+				err = os.Rename(path, to)
+			}
+		}
 		if !errors.Is(err, fs.ErrExist) {
 			return to, err
 		}

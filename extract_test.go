@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -16,6 +17,7 @@ type item struct {
 	name, body string
 	mode       fs.FileMode
 	flags      uint16
+	creator    uint16 // 0 for Unix; otherwise the system, with no Unix mode
 }
 
 func writeZip(t *testing.T, path string, items ...item) {
@@ -34,9 +36,15 @@ func writeZip(t *testing.T, path string, items ...item) {
 			mode = 0o644
 		}
 		if strings.HasSuffix(it.name, "/") {
-			mode = fs.ModeDir | 0o755
+			if it.mode == 0 {
+				mode = 0o755
+			}
+			mode |= fs.ModeDir
 		}
 		h.SetMode(mode)
+		if it.creator != 0 {
+			h.CreatorVersion, h.ExternalAttrs = (it.creator-1)<<8, 0
+		}
 		out, err := w.CreateHeader(h)
 		if err != nil {
 			t.Fatal(err)
@@ -167,9 +175,14 @@ func TestExtractRefuses(t *testing.T) {
 		"abs link":  {[]item{{name: "l", body: "/etc", mode: link}}, "outside"},
 		"up link":   {[]item{{name: "l", body: "..", mode: link}}, "outside"},
 		"mid dots":  {[]item{{name: "d/s", body: "..", mode: link}, {name: "l", body: "d/s/..", mode: link}}, "outside"},
-		"via link":  {[]item{{name: "a", body: ".", mode: link}, {name: "a/b", body: "..", mode: link}}, "both a folder"},
-		"clash":     {[]item{{name: "a", body: "x"}, {name: "a/b", body: "x"}}, "both a folder"},
+		"via link":  {[]item{{name: "a", body: ".", mode: link}, {name: "a/b", body: "..", mode: link}}, "two entries need"},
+		"clash":     {[]item{{name: "a", body: "x"}, {name: "a/b", body: "x"}}, "two entries need"},
 		"same":      {[]item{{name: "a", body: "x"}, {name: "a", body: "y"}}, "two entries"},
+		"case":      {[]item{{name: "A/x", body: "x"}, {name: "a", body: "x", mode: link}}, "differing only in case"},
+		"backslash": {[]item{{name: `ok`, body: "x"}, {name: `..\..\evil`, body: "x", creator: 1}}, "unsafe path"},
+		"root":      {[]item{{name: `\etc\evil`, body: "x", creator: 11}}, "unsafe path"},
+		"deep":      {[]item{{name: strings.Repeat("d/", 101) + "f", body: "x"}}, "nested more than"},
+		"long":      {[]item{{name: strings.Repeat("n", 200) + strings.Repeat("/"+strings.Repeat("n", 200), 5), body: "x"}}, "longer than"},
 		"encrypted": {[]item{{name: "a", body: "x", flags: 1}}, "encrypted"},
 		"pipe":      {[]item{{name: "a", mode: fs.ModeNamedPipe | 0o644}}, "not a file"},
 		"empty":     {[]item{{name: "__MACOSX/a", body: "x"}}, "nothing"},
@@ -243,4 +256,133 @@ func TestExtractKeepsBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	holds(t, dst, "My.app")
+}
+
+func TestExtractCountsFolders(t *testing.T) {
+	from, to := setup(t)
+	src, dst := filepath.Join(from, "a.zip"), filepath.Join(to, "out")
+	writeZip(t, src, item{name: "a/b/c/f", body: "x"}, item{name: "a/b/g", body: "x"}, item{name: "a/b/"})
+	defer func(n int) { maxZipEntries = n }(maxZipEntries)
+	maxZipEntries = 4 // two files and the folders a, a/b, a/b/c
+	if err := extractImport(src, dst); err == nil || !strings.Contains(err.Error(), "entries and folders") {
+		t.Fatalf("err = %v", err)
+	}
+	holds(t, to)
+	maxZipEntries = 5
+	if err := extractImport(src, dst); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// As on exFAT, which cannot rename without overwriting.
+func TestExtractWithoutExclusiveRename(t *testing.T) {
+	from, to := setup(t)
+	src, dst := filepath.Join(from, "a.zip"), filepath.Join(to, "out")
+	writeZip(t, src, item{name: "a", body: "x"})
+	defer func() { renameExcl = renameExclusive }()
+	renameExcl = func(string, string) error { return syscall.ENOTSUP }
+	if _, err := extract(context.Background(), src, dst); err != nil {
+		t.Fatal(err)
+	}
+	holds(t, to, "out")
+	holds(t, dst, "a")
+	// An existing folder is not replaced, even an empty one.
+	empty := filepath.Join(to, "empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := renameFolder(dst, empty); err != errExists {
+		t.Fatalf("err = %v", err)
+	}
+	holds(t, empty)
+	holds(t, dst, "a")
+}
+
+func TestExtractPermissionsAndBackslashes(t *testing.T) {
+	from, to := setup(t)
+	src, dst := filepath.Join(from, "a.zip"), filepath.Join(to, "out")
+	writeZip(t, src,
+		item{name: "top/", mode: 0o700},
+		item{name: "top/secret", body: "x", mode: 0o600},
+		item{name: "top/tool", body: "x", mode: 0o700},
+		item{name: "top/plain", body: "x", mode: 0o640},
+		item{name: "top/private/f", body: "x"},
+		item{name: "top/private/", mode: 0o700},
+		item{name: `top\win\`, creator: 1},
+		item{name: `top\win\f`, body: "x", creator: 11},
+		item{name: `top/a\b`, body: "x"}, // a legal name on Unix
+	)
+	// Python and others mark directories by the name's "/" alone.
+	if err := extractImport(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	holds(t, dst, `a\b`, "plain", "private", "secret", "tool", "win")
+	holds(t, filepath.Join(dst, "win"), "f")
+	for name, want := range map[string]fs.FileMode{
+		".": 0o700, "secret": 0o600, "tool": 0o700, "plain": 0o644, "private": 0o700, "win": 0o755, "win/f": 0o644,
+	} {
+		info, err := os.Stat(filepath.Join(dst, name))
+		if err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s: %v, %v; want %v", name, info.Mode().Perm(), err, want)
+		}
+	}
+}
+
+func TestCorruptDeflateIsDamage(t *testing.T) {
+	from, to := setup(t)
+	src := filepath.Join(from, "a.zip")
+	writeZip(t, src, item{name: "a", body: strings.Repeat("abc", 1000)})
+	data := []byte(read(t, src))
+	r, err := zip.OpenReader(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, err := r.File[0].DataOffset()
+	r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[at] = 0x07 // a deflate block of a reserved type
+	write(t, src, string(data))
+	if err := extractImport(src, filepath.Join(to, "out")); err == nil || !strings.Contains(err.Error(), "it is damaged") {
+		t.Fatalf("err = %v", err)
+	}
+	holds(t, to)
+}
+
+func TestUndoExtractAfterPuttingTheZipBack(t *testing.T) {
+	from, to := setup(t)
+	sub := filepath.Join(from, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src, dst := filepath.Join(sub, "a.zip"), filepath.Join(to, "out")
+	writeZip(t, src, item{name: "a", body: "x"})
+	if err := extractImport(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	trashed := filepath.Join(os.Getenv("TAKE_TRASH_DIR"), "a.zip")
+	if err := os.Remove(sub); err != nil {
+		t.Fatal(err)
+	}
+	wantUndoError(t, "the original folder "+sub+" no longer exists")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Elsewhere, as if the Trash were emptied: refused.
+	away := filepath.Join(from, "away")
+	if err := os.Rename(trashed, away); err != nil {
+		t.Fatal(err)
+	}
+	wantUndoError(t, "run `take undo` again")
+	read(t, filepath.Join(dst, "a"))
+	// Put back by hand.
+	if err := os.Rename(away, src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := undo(); err != nil {
+		t.Fatal(err)
+	}
+	gone(t, dst)
+	read(t, src)
 }
