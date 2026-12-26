@@ -14,3 +14,13 @@ Still open: overall architecture (pending the image preview test).
 - Sending the image bytes on each cursor move stalls. Sending the file path (`t=f`),
   with thumbnails prepared in the background, is fast and sharp.
 - chafa and kitten are not needed.
+
+## Architecture (approved)
+- One Go program using fzf as its interface; previews drawn by `take` itself.
+- Popup inside tmux, inline otherwise; `--inline` overrides.
+- Keys: Enter move, Ctrl-Y copy, Ctrl-O move and open, Ctrl-X extract (ZIP), Ctrl-P image/text.
+- `take` never changes the shell's directory, so no wrapper function is needed.
+  `.zshrc` only needs `unfunction take` after Oh My Zsh. No "extract and enter".
+- Build order: (1) pick, move, name, undo; (2) previews; (3) copy, open, extract;
+  (4) Office files and polish. One branch per step, merged after it has been tried.
+- Later, if missed: multi-select, importing folders.
