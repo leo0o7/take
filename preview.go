@@ -136,9 +136,9 @@ func (p *previewer) pdf(ctx context.Context, file entry, bytes int64) {
 	}
 	if p.graphics {
 		if p.textMode {
-			header += " · ctrl-p: page"
+			header += " · ctrl-t: page"
 		} else {
-			header += " · ctrl-p: text"
+			header += " · ctrl-t: text"
 		}
 	}
 	fmt.Fprintln(p.out, paint(colorMuted, header))
@@ -170,9 +170,9 @@ func (p *previewer) office(ctx context.Context, file entry, bytes int64) bool {
 	hasText := doc.hasText()
 	if p.graphics && hasText {
 		if p.textMode {
-			header += " · ctrl-p: page"
+			header += " · ctrl-t: page"
 		} else {
-			header += " · ctrl-p: text"
+			header += " · ctrl-t: text"
 		}
 	}
 	fmt.Fprintln(p.out, paint(colorMuted, header))

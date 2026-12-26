@@ -208,18 +208,18 @@ func TestOfficeImageAndToggle(t *testing.T) {
 	writeXLSX(t, path, `<row><c r="A1" t="s"><v>0</v></c></row>`)
 
 	got := shown(t, path, previewer{graphics: true})
-	if !strings.HasPrefix(got, "XLSX · ") || !strings.Contains(got, "ctrl-p: text\n") || !strings.Contains(got, "t=f") {
+	if !strings.HasPrefix(got, "XLSX · ") || !strings.Contains(got, "ctrl-t: text\n") || !strings.Contains(got, "t=f") {
 		t.Errorf("image: %.200q", got)
 	}
 	got = shown(t, path, previewer{graphics: true, textMode: true})
-	if !strings.Contains(got, "ctrl-p: page\n") || !strings.Contains(got, "Item") || strings.Contains(got, "t=f") {
+	if !strings.Contains(got, "ctrl-t: page\n") || !strings.Contains(got, "Item") || strings.Contains(got, "t=f") {
 		t.Errorf("text: %.200q", got)
 	}
 	// Without text to show, it stays on the image.
 	pages := filepath.Join(dir, "a.pages")
 	writeParts(t, pages, "preview.jpg", "x")
 	got = shown(t, pages, previewer{graphics: true, textMode: true})
-	if strings.Contains(got, "ctrl-p") || !strings.Contains(got, "t=f") {
+	if strings.Contains(got, "ctrl-t") || !strings.Contains(got, "t=f") {
 		t.Errorf("pages: %.200q", got)
 	}
 

@@ -71,7 +71,7 @@ func isMedia(name string) bool {
 	return slices.Contains(mediaExts, strings.ToLower(path.Ext(name)))
 }
 
-// hasText reports whether a file's text can be had cheaply, so that Ctrl-P can
+// hasText reports whether a file's text can be had cheaply, so that Ctrl-T can
 // show it.
 func hasText(file entry) bool {
 	switch kindOf(file.Name) {

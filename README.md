@@ -76,7 +76,7 @@ lets you reach the earlier ones.
 The highlighted file is previewed beside the list, or below it when there is
 little room: the first page of a PDF or an Office, OpenDocument, iWork or RTF
 document, pictures, the start of a text file, the listing of a ZIP or tar
-archive, and otherwise type, size and dates. Ctrl-P switches documents between
+archive, and otherwise type, size and dates. Ctrl-T switches documents between
 the page and its text (so use Ctrl-K to move up).
 
 Document pages come from Quick Look. Text is available for PDF, doc, docx, odt,

@@ -59,7 +59,7 @@ var (
 
 // The footer lists the keys that work at the moment.
 var (
-	listFooter = hints("enter", "move", "^y", "copy", "^o", "open", "^x", "unzip", "^p", "text")
+	listFooter = hints("enter", "move", "^y", "copy", "^o", "open", "^x", "unzip", "^t", "text")
 	nameFooter = hints("enter", "confirm", "esc", "back")
 )
 
@@ -72,7 +72,7 @@ func hints(pairs ...string) string {
 }
 
 // Keys that move the cursor or accept an item are disabled while naming.
-const listKeys = "up,down,ctrl-j,ctrl-k,ctrl-n,page-up,page-down," +
+const listKeys = "up,down,ctrl-j,ctrl-k,ctrl-n,ctrl-p,page-up,page-down," +
 	"left-click,right-click,double-click,scroll-up,scroll-down," +
 	"ctrl-y,ctrl-o,ctrl-x"
 
@@ -380,7 +380,7 @@ func pick(files []entry, dest string, inline bool) (file entry, action, name str
 		// A narrow preview moves below the list.
 		// No scroll counter: it would cover the corner of a full-height image.
 		"--preview-window=right,60%,border-rounded,noinfo,<60(down,60%,border-rounded,noinfo)",
-		`--bind=ctrl-p:execute-silent("$TAKE_BIN" __toggle {n})+refresh-preview`,
+		`--bind=ctrl-t:execute-silent("$TAKE_BIN" __toggle {n})+refresh-preview`,
 		// Names the previewed file, and takes away any notice.
 		`--bind=focus:bg-transform-preview-label("$TAKE_BIN" __label {n})+bg-transform-header("$TAKE_BIN" __header)`,
 		`--bind=resize:transform-header("$TAKE_BIN" __header)`,
