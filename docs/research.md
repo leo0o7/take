@@ -1,6 +1,6 @@
 # take: research notes (2026-12-26)
 
-Findings only. No architecture has been chosen.
+Findings from before the design was settled; see [decisions.md](decisions.md).
 
 ## Environment
 macOS 15.6.1 (arm64), Ghostty 1.4.0, tmux 3.7c (`allow-passthrough on`), fzf 0.74.3.

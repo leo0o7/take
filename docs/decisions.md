@@ -6,8 +6,6 @@
 - `take` works both inline and in a tmux popup. The popup matters most (run from a side pane).
 - Written in Go.
 
-Still open: overall architecture (pending the image preview test).
-
 ## Image preview test (branch `spike/preview`), confirmed by eye in Ghostty
 - Works: Kitty Unicode placeholders, unwrapped escape sequences, inline and popup.
 - Does not work: wrapping in tmux passthrough ourselves (blank in the popup).

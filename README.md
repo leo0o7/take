@@ -19,9 +19,9 @@ works inside tmux (as a floating pane) and out of it. macOS only.
 
 ### install
 
-from a clone of this repo:
-
 ```sh
+git clone https://github.com/leo0o7/take
+cd take
 go build -o ~/.local/bin/take .   # any directory on your PATH will do
 ```
 
