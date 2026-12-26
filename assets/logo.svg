@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="220" height="74" viewBox="0 0 220 74" role="img" aria-labelledby="name">
+  <title id="name">take</title>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5">
+    <path d="M52 21h14M102 21h14M154 21h14" stroke="#8b949e" stroke-width="2"/>
+    <path d="M30 9v15m-6.5-6.5L30 24l6.500-6.500M19 28v4h22v-4" stroke="#3e8fb0"/>
+    <path d="M74 21q10-13 20 0q-10 13-20 0z" stroke="#c4a7e7"/>
+    <circle cx="84" cy="21" r="3.5" fill="#c4a7e7" stroke="none"/>
+    <path d="M125 32l2-7 15-15 5 5-15 15zM138 14l5 5" stroke="#e1a624"/>
+    <path d="M176 12h9l4 4h13v16h-26z" stroke="#eb6f92"/>
+  </g>
+  <text x="110" y="63" text-anchor="middle" fill="#808b96" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="21" font-weight="700">take</text>
+</svg>
