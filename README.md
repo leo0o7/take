@@ -1,104 +1,141 @@
-# take
+<p align="center">
+  <img src="assets/logo.svg" alt="take" width="220">
+</p>
 
-Move a recent download into the current directory, naming it on the way.
-macOS only. Needs fzf (developed with 0.74.3). Previews use `pdftotext` and
-`pdfinfo` (from poppler) and `bat` when they are installed.
+<p align="center">
+  just downloaded that lecture pdf?<br>
+  <code>cd</code> to where it belongs, run <code>take</code>, hit <kbd>Enter</kbd> twice.
+</p>
 
-## Install
+<p align="center">
+  <img src="assets/demo.svg" width="720" alt="take lists recent downloads beside a preview of the first page, then renames Lecture_07 (1).pdf to lecture-07.pdf and moves it into the current folder">
+</p>
 
-Building needs Go and the Xcode command line tools.
+the newest downloads come first, and you see what's inside each one before you
+touch it. the first <kbd>Enter</kbd> picks a file and suggests a tidy name, the
+second moves it here. changed your mind? `take undo`.
+
+works inside tmux (as a floating pane) and out of it. macOS only.
+
+### install
+
+from a clone of this repo:
 
 ```sh
 go build -o ~/.local/bin/take .   # any directory on your PATH will do
 ```
 
-Oh My Zsh defines a shell function called `take`, which wins over the binary.
-Remove it in `~/.zshrc`, after the line that sources Oh My Zsh:
+if you use Oh My Zsh, it already has a function called `take` that wins over the
+binary. add this to your `~/.zshrc`, after the line that sources Oh My Zsh:
 
 ```sh
 unfunction take
 ```
 
-## Use
+you'll need [fzf](https://github.com/junegunn/fzf) (developed with 0.74.3), and
+Go 1.27 plus the Xcode command line tools to build. a
+[Nerd Font](https://www.nerdfonts.com) draws the icons.
+
+nice to have:
+
+- Ghostty or kitty, for pictures and page previews. inside tmux also
+  `set -g allow-passthrough on`.
+- `pdftotext` and `pdfinfo` (from poppler), for PDF text and page counts.
+- [bat](https://github.com/sharkdp/bat), for highlighted text files.
+
+### keys
+
+| key | what it does |
+|---|---|
+| <kbd>Enter</kbd> | move it here |
+| <kbd>Ctrl</kbd> + <kbd>Y</kbd> | copy it here, keeping the original in Downloads |
+| <kbd>Ctrl</kbd> + <kbd>X</kbd> | unzip into a new folder here, and trash the ZIP |
+| <kbd>Ctrl</kbd> + <kbd>O</kbd> | open it where it is, and stay in the list |
+| <kbd>Ctrl</kbd> + <kbd>T</kbd> | flip a document between its page and its text |
+| <kbd>Esc</kbd> | back to the list, or quit |
+
+move, copy and unzip all ask for a name first.
+
+### a few tricks
+
+- **not sure it's the right file?** <kbd>Ctrl</kbd> + <kbd>O</kbd> opens it, then
+  you come back and decide. text and code open in `$EDITOR` (default `nvim`),
+  documents and media in their macOS app.
+- type your own name without an extension and the original one is added. what
+  you'll get is shown as you type.
+- a ZIP that holds a single folder doesn't get nested inside another one.
+- nothing is ever overwritten.
+
+### undo
 
 ```sh
-take            # pick a file from ~/Downloads and move it here
-take --inline   # inside tmux, run in the pane instead of a popup
-take undo       # reverse the most recent import; repeat to go further back
-take undo --skip   # forget the latest import instead
+take undo          # reverse the latest import; repeat to go further back
+take undo --skip   # forget the latest import without touching any file
 ```
 
-The newest files come first. Enter picks a file and suggests a name; Enter again
-accepts it, Esc goes back to the list. A typed name is used as it is, apart from
-surrounding spaces, with the original extension added if it has none; the header
-shows the resulting name as you type. Nothing is ever overwritten.
+a move goes back to Downloads, a copy goes to the Trash, and an unzip takes the
+ZIP out of the Trash and puts the folder there.
 
-Instead of Enter, another key picks the file for another action, and the name
-prompt says which:
+### config
 
-| Key    | Action |
-|--------|--------|
-| Enter  | move |
-| Ctrl-Y | copy; the file also stays in Downloads |
-| Ctrl-O | open it where it is, and stay in the list |
-| Ctrl-X | extract a ZIP into a new folder, then move the ZIP to the Trash |
+the defaults work out of the box.
 
-Ctrl-O opens text, Markdown, code and scripts in `$EDITOR` (default `nvim`), in
-the picker's own window; quitting the editor returns to the list. Of the rest it hands only known documents to
-`open`: PDF, RTF and EPUB, pictures, audio and video, Office, OpenDocument and
-iWork files, and archives and disk images. Anything else (programs, installer
-packages, Finder aliases, macro-enabled Office files, unknown types) is not
-opened. HTML is edited as text and never opened in a browser.
-`TAKE_OPENER` replaces `open`.
+| | |
+|---|---|
+| `take --inline` | inside tmux, run in the pane instead of floating |
+| `TAKE_DIR` | where to look, instead of `~/Downloads` |
+| `EDITOR` | what opens text files |
 
-Ctrl-X reads ZIP files only, and not encrypted ones. A single folder at the top
-of the archive is not nested in the new one, `__MACOSX` and `.DS_Store` are
-left out, and quarantine is kept. Files that only the owner could read stay that
-way. An archive that would write outside the folder, is damaged, would expand
-beyond 20 GiB or 100,000 entries and folders, or nests folders more than 100
-deep or has paths over 1000 bytes, is refused, and then nothing is left behind.
+<details>
+<summary>more knobs</summary>
 
-`take undo` reverses a move by moving the file back, a copy by moving the copy to
-the Trash, and an extraction by taking the ZIP out of the Trash again and moving
-the folder there. macOS may only allow the last if the terminal has Full Disk
-Access; otherwise drag the ZIP from the Trash back to where it was, and run
-`take undo` again. `TAKE_TRASH_DIR` replaces the Trash with a plain folder.
+| variable | default | what it sets |
+|---|---|---|
+| `TAKE_IMAGES` | detected | `1` or `0` turns pictures on or off |
+| `TAKE_OPENER` | `open` | what opens documents and media |
+| `TAKE_TRASH_DIR` | the Trash | a plain folder to use instead |
+| `TAKE_CACHE_DIR` | `~/Library/Caches/take` | thumbnails, at most 300 files or 200 MB |
+| `XDG_STATE_HOME` | `~/.local/state` | history lives in `take/` under it |
 
-It refuses, with the reason, if the imported file is not there or appears
-changed, if anything in an extracted folder was changed or added, or if the
-original folder is gone or the path is occupied. The
-entry stays in the history (the file may be on a volume that is not mounted).
-`take undo --skip` discards the latest entry without touching any file, which
-lets you reach the earlier ones.
+</details>
 
-## Previews
+<details>
+<summary>what gets a preview</summary>
 
-The highlighted file is previewed beside the list, or below it when there is
-little room: the first page of a PDF or an Office, OpenDocument, iWork or RTF
-document, pictures, a frame of an mp4, m4v or mov video with its length, the
-start of a text file, the listing of a ZIP, pkpass or tar archive, and otherwise
-type, size and dates (plus the length of a recording). Ctrl-T switches documents between
-the page and its text (so use Ctrl-K to move up).
+- **PDF, Office, OpenDocument, iWork, RTF:** the first page, from Quick Look.
+  text is there too for PDF, doc, docx, odt, rtf, xlsx and pptx. spreadsheets
+  show stored values (so dates are numbers) and the first 50 columns.
+- **pictures:** the picture. **mp4, m4v, mov:** a frame and the length.
+- **text files:** the start of them. **ZIP, pkpass, tar:** what's inside.
+- **everything else:** type, size and dates, plus the length of a recording.
 
-Document pages come from Quick Look. Text is available for PDF, doc, docx, odt,
-rtf (through `textutil`), xlsx and pptx (read directly; spreadsheets show stored
-values, so dates appear as numbers, and only the first 50 columns; "…" marks
-what was left out). Other documents stay on the page. A misnamed document is
-previewed as what it is; a file that is no document is shown as text or as
-details.
+a page that takes over 3 seconds gives way to the text, when there is any.
+Quick Look gets 8 seconds otherwise, and isn't handed documents whose XML
+expands past 40 MB. without pictures, you get text or file details.
 
-Where there is text, a page that takes over 3 seconds gives way to it. Elsewhere
-Quick Look gets up to 8 seconds, and a failure is remembered. Documents whose
-XML expands to more than 40 MB are not handed to it at all (pictures and film
-do not count), and background preparation draws one Office document at a time.
+</details>
 
-Pictures need Ghostty or kitty, and inside tmux `set -g allow-passthrough on`.
-Elsewhere documents show as text where possible, and pictures as file details.
-`TAKE_IMAGES=1` or `0` overrides the detection. Inline, the picker takes 80% of
-the terminal's height.
+<details>
+<summary>what it refuses to do</summary>
 
-Thumbnails are kept in `~/Library/Caches/take` (`TAKE_CACHE_DIR` overrides),
-at most 300 files or 200 MB.
+**opening.** only text and known documents, media and archives are opened.
+programs, installer packages, Finder aliases, macro-enabled Office files and
+unknown types are not. scripts are edited, never run, and HTML never goes to a
+browser.
 
-`TAKE_DIR` replaces `~/Downloads`. The history is kept in
-`$XDG_STATE_HOME/take/` (default `~/.local/state/take/`).
+**unzipping.** ZIP files only, not encrypted ones. `__MACOSX` and `.DS_Store`
+are left out and quarantine is kept. an archive is refused, leaving nothing
+behind, if it's damaged, would write outside its folder, expands past 20 GiB or
+100,000 entries, nests over 100 folders deep or has paths over 1000 bytes.
+
+**undoing.** if the file has changed or gone, something was added to an
+extracted folder, or the original place is taken, `take undo` says why and
+keeps the entry. macOS may only let it take a ZIP back out of the Trash if your
+terminal has Full Disk Access. otherwise drag the ZIP back yourself and run
+`take undo` again.
+
+</details>
+
+---
+
+[MIT](LICENSE)
