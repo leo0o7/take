@@ -1,0 +1,239 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type kind int
+
+const (
+	kindOther kind = iota // text if it looks like it, otherwise details
+	kindPDF
+	kindImage
+	kindArchive
+	kindOffice
+)
+
+var kinds = map[string]kind{
+	".pdf": kindPDF,
+
+	".png": kindImage, ".jpg": kindImage, ".jpeg": kindImage, ".heic": kindImage,
+	".gif": kindImage, ".webp": kindImage, ".tif": kindImage, ".tiff": kindImage,
+
+	".zip": kindArchive, ".tar": kindArchive, ".tgz": kindArchive, ".tbz": kindArchive,
+	".tbz2": kindArchive, ".txz": kindArchive,
+
+	".doc": kindOffice, ".docx": kindOffice, ".xls": kindOffice, ".xlsx": kindOffice,
+	".ppt": kindOffice, ".pptx": kindOffice,
+}
+
+func kindOf(name string) kind {
+	if _, ext := splitExt(name); ext != "" {
+		for _, tar := range tarExts {
+			if strings.EqualFold(ext, tar) {
+				return kindArchive
+			}
+		}
+	}
+	return kinds[strings.ToLower(filepath.Ext(name))]
+}
+
+const (
+	textBytes    = 64 << 10
+	previewLines = 500
+	toolTimeout  = 3 * time.Second
+)
+
+// previewer draws one file into the preview window.
+type previewer struct {
+	out        io.Writer
+	cols, rows int
+	graphics   bool
+	textMode   bool // show the text of PDFs rather than the page
+	cache      string
+}
+
+// show previews a file. It only ever reads it.
+func (p *previewer) show(ctx context.Context, file entry) {
+	info, err := os.Lstat(file.Path)
+	if err != nil || !info.Mode().IsRegular() {
+		fmt.Fprint(p.out, "the file is gone")
+		return
+	}
+	switch kindOf(file.Name) {
+	case kindPDF:
+		p.pdf(ctx, file, info.Size())
+		return
+	case kindImage:
+		if p.image(ctx, file, p.rows) {
+			return
+		}
+	case kindArchive:
+		if p.archive(ctx, file) {
+			return
+		}
+	case kindOther:
+		if p.text(ctx, file) {
+			return
+		}
+	}
+	p.details(file)
+}
+
+func (p *previewer) image(ctx context.Context, file entry, rows int) bool {
+	if !p.graphics {
+		return false
+	}
+	thumb, err := thumbnail(ctx, p.cache, file.Path)
+	return err == nil && drawImage(p.out, thumb, p.cols, rows) == nil
+}
+
+var pageCount = regexp.MustCompile(`(?m)^Pages:\s+(\d+)$`)
+
+func (p *previewer) pdf(ctx context.Context, file entry, bytes int64) {
+	header := size(bytes)
+	info, _, _ := runTool(ctx, toolTimeout, textBytes, nil, "pdfinfo", file.Path)
+	// The document's own metadata is printed first and could mimic the line.
+	if m := pageCount.FindAllSubmatch(info, -1); m != nil {
+		n := string(m[len(m)-1][1])
+		if n == "1" {
+			header = "1 page · " + header
+		} else {
+			header = n + " pages · " + header
+		}
+	}
+	if p.graphics {
+		if p.textMode {
+			header += " · ctrl-p: page"
+		} else {
+			header += " · ctrl-p: text"
+		}
+	}
+	fmt.Fprintln(p.out, header)
+	if !p.textMode && p.image(ctx, file, p.rows-1) {
+		return
+	}
+
+	out, _, err := runTool(ctx, toolTimeout, textBytes, nil, "pdftotext", "-q", "-enc", "UTF-8", "-l", "10", file.Path, "-")
+	text, _ := firstLines(cleanText(string(out)), previewLines)
+	switch {
+	case strings.TrimSpace(text) != "":
+		fmt.Fprint(p.out, text)
+	case errors.Is(err, exec.ErrNotFound) || err != nil:
+		p.details(file)
+	default:
+		fmt.Fprint(p.out, "no text in this PDF")
+	}
+}
+
+// text shows the start of a file, if it is a text file.
+func (p *previewer) text(ctx context.Context, file entry) bool {
+	// Not blocking: the file may have been swapped for a pipe since Lstat.
+	f, err := os.OpenFile(file.Path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	head, err := io.ReadAll(io.LimitReader(f, textBytes))
+	if err != nil || len(head) == 0 || !looksLikeText(head) {
+		return false
+	}
+	clean := cleanText(string(head))
+	text, cut := firstLines(clean, previewLines)
+
+	// bat sees only the cleaned text, so its colours are the only escapes.
+	out, truncated, err := runTool(ctx, toolTimeout, 2<<20, strings.NewReader(text), "bat",
+		"--color=always", "--style=plain", "--paging=never", "--wrap=never",
+		"--file-name="+printable(file.Name))
+	if err == nil && !truncated && len(out) > 0 {
+		text = string(bytes.TrimRight(out, "\n"))
+	}
+	fmt.Fprint(p.out, text)
+	if cut || len(head) == textBytes {
+		fmt.Fprint(p.out, "\n…")
+	}
+	return true
+}
+
+func (p *previewer) archive(ctx context.Context, file entry) bool {
+	out, truncated, err := runTool(ctx, toolTimeout, textBytes, nil, "bsdtar", "-tf", file.Path)
+	text, cut := firstLines(cleanText(string(out)), previewLines)
+	if text == "" {
+		return false
+	}
+	fmt.Fprint(p.out, text)
+	if truncated || cut || err != nil {
+		fmt.Fprint(p.out, "\n…")
+	}
+	return true
+}
+
+func (p *previewer) details(file entry) {
+	info, err := os.Lstat(file.Path)
+	if err != nil {
+		return
+	}
+	_, ext := splitExt(file.Name)
+	kind := "file"
+	if ext != "" {
+		kind = strings.ToUpper(printable(ext[1:])) + " file"
+	}
+	const date = "2 Jan 2006 15:04"
+	fmt.Fprintf(p.out, "%s\n\nKind      %s\nSize      %s\nModified  %s\nAdded     %s",
+		printable(file.Name), kind, size(info.Size()), info.ModTime().Format(date), file.Added.Local().Format(date))
+}
+
+// textFlag exists while PDFs are shown as text. It is a file of its own so that
+// toggling cannot race with the session being saved.
+func textFlag(sessionPath string) string {
+	return filepath.Join(filepath.Dir(sessionPath), "text")
+}
+
+func toggleText(sessionPath string) error {
+	flag := textFlag(sessionPath)
+	if err := os.Remove(flag); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.WriteFile(flag, nil, 0o600)
+}
+
+// preview implements __preview. While naming, it stays on the chosen file
+// wherever the cursor is.
+func (s *session) preview(sessionPath string, args []string, out io.Writer) error {
+	n := s.Chosen
+	if n < 0 {
+		// {n} is empty when nothing matches.
+		if len(args) != 1 {
+			return nil
+		}
+		var err error
+		if n, err = strconv.Atoi(args[0]); err != nil || n < 0 || n >= len(s.Files) {
+			return nil
+		}
+	}
+	p := &previewer{out: out, graphics: os.Getenv(graphicsEnv) == "1"}
+	p.cols, _ = strconv.Atoi(os.Getenv("FZF_PREVIEW_COLUMNS"))
+	p.rows, _ = strconv.Atoi(os.Getenv("FZF_PREVIEW_LINES"))
+	_, err := os.Stat(textFlag(sessionPath))
+	p.textMode = err == nil
+	if p.cache, err = cacheDir(); err != nil {
+		p.graphics = false
+	}
+	p.show(context.Background(), s.Files[n])
+	return nil
+}

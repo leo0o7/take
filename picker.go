@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -31,10 +33,13 @@ type session struct {
 	Pos    string
 }
 
-const sessionEnv = "TAKE_SESSION"
+const (
+	sessionEnv  = "TAKE_SESSION"
+	graphicsEnv = "TAKE_GRAPHICS" // "1" if the preview may draw images
+)
 
 // Keys that move the cursor or accept an item are disabled while naming.
-const listKeys = "up,down,ctrl-j,ctrl-k,ctrl-n,ctrl-p,page-up,page-down," +
+const listKeys = "up,down,ctrl-j,ctrl-k,ctrl-n,page-up,page-down," +
 	"left-click,right-click,double-click,scroll-up,scroll-down"
 
 func loadSession() (*session, string, error) {
@@ -55,7 +60,12 @@ func (s *session) save(path string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	// Renamed into place: a preview may be reading it.
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func (s *session) listHeader() string {
@@ -86,6 +96,10 @@ func hidden(cmd string, args []string, out io.Writer) error {
 	}
 	const call = `("$TAKE_BIN" `
 	switch cmd {
+	case "__preview":
+		return s.preview(path, args, out)
+	case "__toggle":
+		return toggleText(path)
 	case "__header":
 		fmt.Fprint(out, s.header(os.Getenv("FZF_QUERY")))
 		return nil
@@ -196,12 +210,26 @@ func pick(files []entry, dest string, inline bool) (entry, string, error) {
 		fmt.Fprintf(&list, "%4s\t%s\n", age(now.Sub(f.Added)), printable(f.Name))
 	}
 
-	layout := "--no-tmux"
+	// Inline, the height is raised so that there is room for a preview.
+	layout := []string{"--no-tmux", "--height=80%"}
 	if os.Getenv("TMUX") != "" && !inline {
-		layout = "--tmux=center,90%,85%"
+		layout = []string{"--tmux=center,90%,85%"}
+	}
+
+	graphics := "0"
+	cache, err := cacheDir()
+	if err == nil && graphicsSupported() {
+		graphics = "1"
+	}
+
+	// Ending take from outside must also end fzf and the background work.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	if graphics == "1" {
+		defer startWarming(ctx, cache, files)()
 	}
 	const enter = `transform("$TAKE_BIN" __enter {n})`
-	cmd := exec.Command("fzf", layout,
+	cmd := exec.CommandContext(ctx, "fzf", append(layout,
 		"--no-multi", "--no-select-1", "--no-exit-0", "--delimiter=\t", "--nth=2..", "--tabstop=6", "--tiebreak=index",
 		"--header="+s.listHeader(),
 		"--bind=enter:"+enter,
@@ -210,11 +238,22 @@ func pick(files []entry, dest string, inline bool) (entry, string, error) {
 		// Only bound while naming, to preview the resulting name.
 		`--bind=change:transform-header("$TAKE_BIN" __header)`,
 		"--bind=start:unbind(change)",
-	)
-	cmd.Env = append(os.Environ(), "SHELL=/bin/sh", "TAKE_BIN="+self, sessionEnv+"="+path)
+		`--preview="$TAKE_BIN" __preview {n}`,
+		// A narrow preview moves below the list.
+		// No scroll counter: it would cover the corner of a full-height image.
+		"--preview-window=right,60%,noinfo,<50(down,60%,noinfo)",
+		`--bind=ctrl-p:execute-silent("$TAKE_BIN" __toggle)+refresh-preview`,
+	)...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = time.Second
+	cmd.Env = append(os.Environ(), "SHELL=/bin/sh", "TAKE_BIN="+self, sessionEnv+"="+path, graphicsEnv+"="+graphics)
 	cmd.Stdin = strings.NewReader(list.String())
 	cmd.Stderr = os.Stderr
 	err = cmd.Run()
+
+	if ctx.Err() != nil {
+		return entry{}, "", errCancelled
+	}
 
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && (exit.ExitCode() == 1 || exit.ExitCode() == 130) {
