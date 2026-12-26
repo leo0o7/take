@@ -27,6 +27,7 @@ type session struct {
 	Chosen int    // index into Files while naming, otherwise -1
 	Action string // what will be done with it: one of the actions below
 	Name   string // accepted name; empty until then
+	Notice string // why the last key did nothing
 
 	// How the list looked before naming, to return to it.
 	Query  string
@@ -43,23 +44,22 @@ const (
 const (
 	actionMove    = ""
 	actionCopy    = "copy"
-	actionOpen    = "open"    // move, then open
 	actionExtract = "extract" // unpack a ZIP into a new folder
 )
 
 var actionKeys = []struct{ key, action string }{
-	{"ctrl-y", actionCopy}, {"ctrl-o", actionOpen}, {"ctrl-x", actionExtract},
+	{"ctrl-y", actionCopy}, {"ctrl-x", actionExtract},
 }
 
 var (
 	// How the header and the prompt name an action.
-	actionVerbs   = map[string]string{actionMove: "move", actionCopy: "copy", actionOpen: "move and open", actionExtract: "extract"}
-	actionPrompts = map[string]string{actionMove: "rename ❯ ", actionCopy: "copy as ❯ ", actionOpen: "open as ❯ ", actionExtract: "extract to ❯ "}
+	actionVerbs   = map[string]string{actionMove: "move", actionCopy: "copy", actionExtract: "extract"}
+	actionPrompts = map[string]string{actionMove: "rename ❯ ", actionCopy: "copy as ❯ ", actionExtract: "extract to ❯ "}
 )
 
 // The footer lists the keys that work at the moment.
 var (
-	listFooter = hints("enter", "move", "^y", "copy", "^o", "open", "^x", "unzip", "^t", "text")
+	listFooter = hints("enter", "move", "^o", "open", "^y", "copy", "^x", "unzip", "^t", "text")
 	nameFooter = hints("enter", "confirm", "esc", "back")
 )
 
@@ -155,7 +155,7 @@ func hidden(cmd string, args []string, out io.Writer) error {
 		fmt.Fprint(out, s.header(os.Getenv("FZF_QUERY")))
 		return nil
 	case "__notice":
-		fmt.Fprint(out, s.into()+"\n"+paint(colorLove, "✗ only ZIP files can be extracted"))
+		fmt.Fprint(out, s.into()+"\n"+paint(colorLove, "✗ "+s.Notice))
 		return nil
 	case "__label":
 		if file, ok := s.current(args); ok {
@@ -183,7 +183,35 @@ func hidden(cmd string, args []string, out io.Writer) error {
 		fmt.Fprint(out, s.Prompt)
 		return nil
 
-	case "__enter", "__copy", "__open", "__extract":
+	// Open the file where it is, and stay in the list.
+	case "__open":
+		file, ok := s.current(args)
+		if !ok || s.Chosen >= 0 {
+			return nil
+		}
+		how, err := howToOpen(file.Path)
+		switch {
+		case err != nil:
+		case how == openEditor:
+			// The editor needs the terminal, so fzf has to run it.
+			fmt.Fprintf(out, `execute("$TAKE_BIN" __edit %s)+refresh-preview`, args[0])
+			return nil
+		case how == openSystem:
+			err = openWithSystem(file.Path)
+		default:
+			err = errNotOpenable
+		}
+		if err != nil {
+			return s.notify(path, out, printable(err.Error()))
+		}
+		return nil
+	case "__edit":
+		if file, ok := s.current(args); ok {
+			return editCommand(file.Path).Run()
+		}
+		return nil
+
+	case "__enter", "__copy", "__extract":
 		action := strings.TrimPrefix(cmd, "__")
 		if action == "enter" {
 			action = actionMove
@@ -198,9 +226,11 @@ func hidden(cmd string, args []string, out io.Writer) error {
 				return nil
 			}
 			if action == actionExtract && !strings.EqualFold(filepath.Ext(s.Files[n].Name), ".zip") {
-				// The next cursor movement restores the header.
-				fmt.Fprint(out, "bell+transform-header"+call+"__notice)")
-				return nil
+				return s.notify(path, out, "only ZIP files can be extracted")
+			}
+			// Viewing a file first may have saved it anew, under a new inode.
+			if info, err := os.Lstat(s.Files[n].Path); err == nil && info.Mode().IsRegular() {
+				s.Files[n].Inode = info.Sys().(*syscall.Stat_t).Ino
 			}
 			s.Chosen, s.Action = n, action
 			s.Query, s.Prompt, s.Pos = os.Getenv("FZF_QUERY"), os.Getenv("FZF_PROMPT"), os.Getenv("FZF_POS")
@@ -284,6 +314,14 @@ func softenBorder() {
 	}
 }
 
+// notify says in the header why a key did nothing. The next cursor movement
+// restores it.
+func (s *session) notify(path string, out io.Writer, why string) error {
+	s.Notice = why
+	fmt.Fprint(out, `bell+transform-header("$TAKE_BIN" __notice)`)
+	return s.save(path)
+}
+
 // check validates a typed name for the chosen file and action.
 func (s *session) check(typed string) (string, error) {
 	file := s.Files[s.Chosen]
@@ -309,7 +347,7 @@ func (s *session) check(typed string) (string, error) {
 	}
 	// On a case-insensitive volume, changing only the case of a file's name
 	// finds the file itself.
-	moving := s.Action == actionMove || s.Action == actionOpen
+	moving := s.Action == actionMove
 	if src, err := os.Lstat(file.Path); moving && err == nil && os.SameFile(src, info) &&
 		file.Path != dst && strings.EqualFold(file.Path, dst) {
 		return name, nil
@@ -372,6 +410,7 @@ func pick(files []entry, dest string, inline bool) (file entry, action, name str
 		"--header="+s.listHeader(), "--footer="+listFooter, "--footer-border=line",
 		"--bind=enter:"+enter,
 		"--bind=double-click:"+enter,
+		`--bind=ctrl-o:transform("$TAKE_BIN" __open {n})`,
 		`--bind=esc:transform("$TAKE_BIN" __esc)`,
 		// Only bound while naming, to preview the resulting name.
 		`--bind=change:transform-header("$TAKE_BIN" __header)`,
