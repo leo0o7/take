@@ -20,7 +20,7 @@ func startWarming(ctx context.Context, dir string, files []entry) (stop func()) 
 		var office, rest []string
 		for _, f := range files[:min(len(files), warmFiles)] {
 			switch kindOf(f.Name) {
-			case kindPDF, kindImage:
+			case kindPDF, kindImage, kindVideo:
 				rest = append(rest, f.Path)
 			case kindOffice:
 				office = append(office, f.Path)

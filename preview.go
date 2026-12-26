@@ -23,6 +23,8 @@ const (
 	kindImage
 	kindArchive
 	kindOffice
+	kindVideo
+	kindAudio
 )
 
 var kinds = map[string]kind{
@@ -32,7 +34,12 @@ var kinds = map[string]kind{
 	".gif": kindImage, ".webp": kindImage, ".tif": kindImage, ".tiff": kindImage,
 
 	".zip": kindArchive, ".tar": kindArchive, ".tgz": kindArchive, ".tbz": kindArchive,
-	".tbz2": kindArchive, ".txz": kindArchive,
+	".tbz2": kindArchive, ".txz": kindArchive, ".pkpass": kindArchive,
+
+	".mp4": kindVideo, ".m4v": kindVideo, ".mov": kindVideo,
+
+	".mp3": kindAudio, ".m4a": kindAudio, ".m4b": kindAudio, ".aac": kindAudio,
+	".wav": kindAudio, ".aif": kindAudio, ".aiff": kindAudio, ".flac": kindAudio,
 
 	".doc": kindOffice, ".docx": kindOffice, ".xls": kindOffice, ".xlsx": kindOffice,
 	".ppt": kindOffice, ".pptx": kindOffice, ".odt": kindOffice, ".ods": kindOffice,
@@ -85,6 +92,16 @@ func (p *previewer) show(ctx context.Context, file entry) {
 		if p.image(ctx, file, p.rows) {
 			return
 		}
+	case kindVideo:
+		if p.video(ctx, file, info.Size()) {
+			return
+		}
+	case kindAudio:
+		p.details(file)
+		if length := mediaLength(ctx, file.Path); length != "" {
+			fmt.Fprintf(p.out, "%s%s\n", paint(colorMuted, fmt.Sprintf("%-10s", "Length")), length)
+		}
+		return
 	case kindArchive:
 		if p.archive(ctx, file) {
 			return
@@ -118,6 +135,49 @@ func (p *previewer) page(ctx context.Context, file entry) bool {
 	ctx, cancel := context.WithTimeout(ctx, foregroundTimeout)
 	defer cancel()
 	return p.image(ctx, file, p.rows-1)
+}
+
+// video draws a frame of a film. It reports false, having printed nothing, if
+// there is none to draw.
+func (p *previewer) video(ctx context.Context, file entry, bytes int64) bool {
+	if !p.graphics {
+		return false
+	}
+	thumb, err := thumbnail(ctx, p.cache, file.Path)
+	if err != nil {
+		return false
+	}
+	header := size(bytes)
+	if length := mediaLength(ctx, file.Path); length != "" {
+		header = length + " · " + header
+	}
+	fmt.Fprintln(p.out, paint(colorMuted, header))
+	return drawImage(p.out, thumb, p.cols, p.rows-1) == nil
+}
+
+var duration = regexp.MustCompile(`(?m)^kMDItemDurationSeconds\s*=\s*([0-9]+(?:\.[0-9]+)?)$`)
+
+// mediaLength is how long a film or recording plays, as Spotlight has it, or ""
+// if Spotlight does not know.
+func mediaLength(ctx context.Context, path string) string {
+	out, _, err := runTool(ctx, toolTimeout, 4096, nil, "mdls", "-name", "kMDItemDurationSeconds", path)
+	m := duration.FindSubmatch(out)
+	if err != nil || m == nil {
+		return ""
+	}
+	seconds, err := strconv.ParseFloat(string(m[1]), 64)
+	if err != nil {
+		return ""
+	}
+	return clock(int(seconds + 0.5))
+}
+
+// clock formats seconds as a player does.
+func clock(s int) string {
+	if s < 3600 {
+		return fmt.Sprintf("%d:%02d", s/60, s%60)
+	}
+	return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
 }
 
 var pageCount = regexp.MustCompile(`(?m)^Pages:\s+(\d+)$`)

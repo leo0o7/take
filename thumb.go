@@ -111,6 +111,8 @@ func makeThumbnail(ctx context.Context, dir, path, out string) error {
 	switch k {
 	case kindPDF:
 		err = readablePDF(ctx, path)
+	case kindVideo:
+		// Quick Look reads it as it is.
 	case kindOffice:
 		if doc, err = openOffice(path); err == nil {
 			defer doc.Close()
@@ -133,7 +135,7 @@ func makeThumbnail(ctx context.Context, dir, path, out string) error {
 	defer os.RemoveAll(tmp)
 
 	made := filepath.Join(tmp, "image.png")
-	if k == kindPDF || k == kindOffice {
+	if k == kindPDF || k == kindOffice || k == kindVideo {
 		args, source := []string{"-t", "-s", strconv.Itoa(thumbPixels), "-o", tmp}, path
 		if doc != nil {
 			if uti := contentTypes[doc.format]; uti != "" {
@@ -348,7 +350,7 @@ func removeTmp(dir string) {
 	for _, d := range dirents {
 		source, png := strings.CutSuffix(d.Name(), ".png")
 		k := kindOf(source)
-		made := png && (source == "image" || k == kindPDF || k == kindOffice) || d.Name() == rtfCopy
+		made := png && (source == "image" || k == kindPDF || k == kindOffice || k == kindVideo) || d.Name() == rtfCopy
 		if d.Type().IsRegular() && made {
 			os.Remove(filepath.Join(dir, d.Name()))
 		}
