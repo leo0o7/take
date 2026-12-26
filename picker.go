@@ -25,6 +25,7 @@ type session struct {
 	Dest  string
 
 	Chosen int    // index into Files while naming, otherwise -1
+	Action string // what will be done with it: one of the actions below
 	Name   string // accepted name; empty until then
 
 	// How the list looked before naming, to return to it.
@@ -38,9 +39,30 @@ const (
 	graphicsEnv = "TAKE_GRAPHICS" // "1" if the preview may draw images
 )
 
+// What can be done with a file.
+const (
+	actionMove    = ""
+	actionCopy    = "copy"
+	actionOpen    = "open"    // move, then open
+	actionExtract = "extract" // unpack a ZIP into a new folder
+)
+
+var actionKeys = []struct{ key, action string }{
+	{"ctrl-y", actionCopy}, {"ctrl-o", actionOpen}, {"ctrl-x", actionExtract},
+}
+
+var (
+	// How the header and the prompt name an action.
+	actionVerbs   = map[string]string{actionMove: "move", actionCopy: "copy", actionOpen: "move and open", actionExtract: "extract"}
+	actionPrompts = map[string]string{actionMove: "name> ", actionCopy: "copy as> ", actionOpen: "open as> ", actionExtract: "extract to> "}
+)
+
+const keysLine = "⏎ move  ^y copy  ^o open  ^x unzip"
+
 // Keys that move the cursor or accept an item are disabled while naming.
 const listKeys = "up,down,ctrl-j,ctrl-k,ctrl-n,page-up,page-down," +
-	"left-click,right-click,double-click,scroll-up,scroll-down"
+	"left-click,right-click,double-click,scroll-up,scroll-down," +
+	"ctrl-y,ctrl-o,ctrl-x"
 
 func loadSession() (*session, string, error) {
 	path := os.Getenv(sessionEnv)
@@ -68,20 +90,27 @@ func (s *session) save(path string) error {
 	return os.Rename(tmp, path)
 }
 
-func (s *session) listHeader() string {
+func (s *session) into() string {
 	return "into " + strings.TrimSuffix(short(s.Dest), "/") + "/"
 }
 
-// header describes the list, or, while naming, the move that the typed name
-// would make.
+func (s *session) listHeader() string {
+	return s.into() + "\n" + keysLine
+}
+
+// header describes the list, or, while naming, what accepting the typed name
+// would do.
 func (s *session) header(typed string) string {
 	if s.Chosen < 0 {
 		return s.listHeader()
 	}
-	h := "move " + printable(s.Files[s.Chosen].Name) + "\n" + s.listHeader() + "\n"
+	h := actionVerbs[s.Action] + " " + printable(s.Files[s.Chosen].Name) + "\n" + s.into() + "\n"
 	name, err := s.check(typed)
 	if err != nil {
 		return h + "! " + err.Error()
+	}
+	if s.Action == actionExtract {
+		name += "/"
 	}
 	return h + "as " + printable(name)
 }
@@ -103,9 +132,14 @@ func hidden(cmd string, args []string, out io.Writer) error {
 	case "__header":
 		fmt.Fprint(out, s.header(os.Getenv("FZF_QUERY")))
 		return nil
+	case "__notice":
+		fmt.Fprint(out, s.into()+"\n! only ZIP files can be extracted")
+		return nil
 	case "__query":
 		if s.Chosen < 0 {
 			fmt.Fprint(out, s.Query)
+		} else if s.Action == actionExtract {
+			fmt.Fprint(out, suggestFolder(s.Files[s.Chosen].Name))
 		} else {
 			fmt.Fprint(out, suggestName(s.Files[s.Chosen].Name))
 		}
@@ -114,7 +148,11 @@ func hidden(cmd string, args []string, out io.Writer) error {
 		fmt.Fprint(out, s.Prompt)
 		return nil
 
-	case "__enter":
+	case "__enter", "__copy", "__open", "__extract":
+		action := strings.TrimPrefix(cmd, "__")
+		if action == "enter" {
+			action = actionMove
+		}
 		if s.Chosen < 0 {
 			// {n} is empty when nothing matches.
 			if len(args) != 1 {
@@ -124,13 +162,19 @@ func hidden(cmd string, args []string, out io.Writer) error {
 			if err != nil || n < 0 || n >= len(s.Files) {
 				return nil
 			}
-			s.Chosen = n
+			if action == actionExtract && !strings.EqualFold(filepath.Ext(s.Files[n].Name), ".zip") {
+				// The next cursor movement restores the header.
+				fmt.Fprint(out, "bell+rebind(focus)+transform-header"+call+"__notice)")
+				return nil
+			}
+			s.Chosen, s.Action = n, action
 			s.Query, s.Prompt, s.Pos = os.Getenv("FZF_QUERY"), os.Getenv("FZF_PROMPT"), os.Getenv("FZF_POS")
 			// Search is disabled first, so the new query does not filter.
-			fmt.Fprint(out, "disable-search+unbind("+listKeys+")+rebind(change)+change-prompt(name> )"+
+			fmt.Fprint(out, "disable-search+unbind("+listKeys+",focus)+rebind(change)+change-prompt("+actionPrompts[action]+")"+
 				"+transform-query"+call+"__query)+transform-header"+call+"__header)")
 			return s.save(path)
 		}
+		// While naming, only Enter is bound.
 		name, err := s.check(os.Getenv("FZF_QUERY"))
 		if err != nil {
 			// The header says what is wrong.
@@ -158,10 +202,16 @@ func hidden(cmd string, args []string, out io.Writer) error {
 	return fmt.Errorf("unknown command %s", cmd)
 }
 
-// check validates a typed name for the chosen file.
+// check validates a typed name for the chosen file and action.
 func (s *session) check(typed string) (string, error) {
 	file := s.Files[s.Chosen]
-	name, err := finalName(file.Name, typed)
+	var name string
+	var err error
+	if s.Action == actionExtract {
+		name, err = validName(typed)
+	} else {
+		name, err = finalName(file.Name, typed)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -177,7 +227,8 @@ func (s *session) check(typed string) (string, error) {
 	}
 	// On a case-insensitive volume, changing only the case of a file's name
 	// finds the file itself.
-	if src, err := os.Lstat(file.Path); err == nil && os.SameFile(src, info) &&
+	moving := s.Action == actionMove || s.Action == actionOpen
+	if src, err := os.Lstat(file.Path); moving && err == nil && os.SameFile(src, info) &&
 		file.Path != dst && strings.EqualFold(file.Path, dst) {
 		return name, nil
 	}
@@ -186,21 +237,22 @@ func (s *session) check(typed string) (string, error) {
 
 var errCancelled = errors.New("cancelled")
 
-// pick runs fzf and returns the chosen file and its new name.
-func pick(files []entry, dest string, inline bool) (entry, string, error) {
+// pick runs fzf and returns the chosen file, what to do with it and the name to
+// give the result.
+func pick(files []entry, dest string, inline bool) (file entry, action, name string, err error) {
 	self, err := os.Executable()
 	if err != nil {
-		return entry{}, "", err
+		return entry{}, "", "", err
 	}
 	dir, err := os.MkdirTemp("", "take-")
 	if err != nil {
-		return entry{}, "", err
+		return entry{}, "", "", err
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "session.json")
 	s := &session{Files: files, Dest: dest, Chosen: -1}
 	if err := s.save(path); err != nil {
-		return entry{}, "", err
+		return entry{}, "", "", err
 	}
 
 	// One line per file, in the order of s.Files, so that {n} identifies it.
@@ -229,7 +281,7 @@ func pick(files []entry, dest string, inline bool) (entry, string, error) {
 		defer startWarming(ctx, cache, files)()
 	}
 	const enter = `transform("$TAKE_BIN" __enter {n})`
-	cmd := exec.CommandContext(ctx, "fzf", append(layout,
+	args := append(layout,
 		"--no-multi", "--no-select-1", "--no-exit-0", "--delimiter=\t", "--nth=2..", "--tabstop=6", "--tiebreak=index",
 		"--header="+s.listHeader(),
 		"--bind=enter:"+enter,
@@ -243,7 +295,14 @@ func pick(files []entry, dest string, inline bool) (entry, string, error) {
 		// No scroll counter: it would cover the corner of a full-height image.
 		"--preview-window=right,60%,noinfo,<50(down,60%,noinfo)",
 		`--bind=ctrl-p:execute-silent("$TAKE_BIN" __toggle {n})+refresh-preview`,
-	)...)
+		// Only bound after a notice, to take it away again.
+		`--bind=focus:transform-header("$TAKE_BIN" __header)+unbind(focus)`,
+		"--bind=start:+unbind(focus)",
+	)
+	for _, k := range actionKeys {
+		args = append(args, "--bind="+k.key+`:transform("$TAKE_BIN" __`+k.action+" {n})")
+	}
+	cmd := exec.CommandContext(ctx, "fzf", args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = time.Second
 	cmd.Env = append(os.Environ(), "SHELL=/bin/sh", "TAKE_BIN="+self, sessionEnv+"="+path, graphicsEnv+"="+graphics)
@@ -252,25 +311,25 @@ func pick(files []entry, dest string, inline bool) (entry, string, error) {
 	err = cmd.Run()
 
 	if ctx.Err() != nil {
-		return entry{}, "", errCancelled
+		return entry{}, "", "", errCancelled
 	}
 
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && (exit.ExitCode() == 1 || exit.ExitCode() == 130) {
-		return entry{}, "", errCancelled
+		return entry{}, "", "", errCancelled
 	} else if err != nil {
-		return entry{}, "", fmt.Errorf("fzf: %w", err)
+		return entry{}, "", "", fmt.Errorf("fzf: %w", err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return entry{}, "", err
+		return entry{}, "", "", err
 	}
 	if err := json.Unmarshal(data, s); err != nil {
-		return entry{}, "", err
+		return entry{}, "", "", err
 	}
 	// A binding of the user's own may accept without going through take.
 	if s.Chosen < 0 || s.Name == "" {
-		return entry{}, "", errCancelled
+		return entry{}, "", "", errCancelled
 	}
-	return s.Files[s.Chosen], s.Name, nil
+	return s.Files[s.Chosen], s.Action, s.Name, nil
 }

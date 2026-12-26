@@ -4,6 +4,8 @@ package main
 #include <copyfile.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
 */
 import "C"
 
@@ -24,7 +26,10 @@ import (
 
 var errExists = errors.New("the destination already exists")
 
-const ufImmutable = 0x2 // UF_IMMUTABLE in <sys/stat.h>, "Locked" in Finder
+const (
+	ufImmutable = 0x2 // UF_IMMUTABLE in <sys/stat.h>, "Locked" in Finder
+	ufAppend    = 0x4 // UF_APPEND
+)
 
 // Replaced by tests.
 var (
@@ -173,7 +178,12 @@ func (p *partial) finish(dst string) error {
 
 // copyThenRemove copies src to a new file dst, with its metadata, and removes
 // src only once the copy has been verified.
-func copyThenRemove(src, dst string) error {
+func copyThenRemove(src, dst string) error { return transfer(src, dst, false) }
+
+// copyKeep copies src to a new file dst, with its metadata, and leaves src.
+func copyKeep(src, dst string) error { return transfer(src, dst, true) }
+
+func transfer(src, dst string, keep bool) error {
 	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
@@ -187,7 +197,8 @@ func copyThenRemove(src, dst string) error {
 		return fmt.Errorf("%s is not a regular file", printable(src))
 	}
 	// The original of a locked file could not be removed afterwards.
-	if before.Sys().(*syscall.Stat_t).Flags&ufImmutable != 0 {
+	flags := before.Sys().(*syscall.Stat_t).Flags
+	if !keep && flags&ufImmutable != 0 {
 		return fmt.Errorf("%s is locked; unlock it in Finder (Get Info) first", short(src))
 	}
 	// Do not spend time on a copy that cannot be given its name.
@@ -207,6 +218,12 @@ func copyThenRemove(src, dst string) error {
 	// Data, permissions, times and extended attributes (quarantine included).
 	if rc, cerr := C.fcopyfile(C.int(in.Fd()), C.int(out.Fd()), nil, C.COPYFILE_ALL); rc != 0 {
 		return fmt.Errorf("copying: %w", cerr)
+	}
+	// A locked copy could not be given its name, or be trashed by undo.
+	if locked := uint32(ufImmutable | ufAppend); flags&locked != 0 {
+		if rc, cerr := C.fchflags(C.int(out.Fd()), C.__uint32_t(flags&^locked)); rc != 0 {
+			return fmt.Errorf("unlocking the copy: %w", cerr)
+		}
 	}
 	if err := out.Sync(); err != nil {
 		return err
@@ -229,7 +246,7 @@ func copyThenRemove(src, dst string) error {
 	if err := p.finish(dst); err != nil {
 		return err
 	}
-	if sourceGone {
+	if sourceGone || keep {
 		return nil
 	}
 	if err := os.Remove(src); err != nil && !errors.Is(err, fs.ErrNotExist) {

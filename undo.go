@@ -13,14 +13,26 @@ import (
 	"time"
 )
 
+// Kinds of import. Entries without a kind are moves.
+const (
+	recordMove    = ""
+	recordCopy    = "copy"
+	recordExtract = "extract"
+)
+
 // record is one import. Size and ModTime describe the imported file as it was
 // right after the move, to notice later changes. Inode numbers are not used:
 // they are not stable across remounts on every file system.
 type record struct {
+	Kind    string    `json:"kind,omitempty"`
 	From    string    `json:"from"`
 	To      string    `json:"to"`
 	Size    int64     `json:"size"`
 	ModTime time.Time `json:"mtime"`
+
+	// For an extraction, Size and ModTime describe the ZIP at From, and:
+	Trashed string `json:"trashed,omitempty"` // where the ZIP is in the Trash
+	Tree    string `json:"tree,omitempty"`    // fingerprint of the folder To
 }
 
 // history is the log of imports, one JSON record per line, locked while open.
@@ -79,6 +91,9 @@ func (h *history) read() ([]record, error) {
 		if err == nil && (!filepath.IsAbs(r.From) || !filepath.IsAbs(r.To)) {
 			err = errors.New("an entry has no paths")
 		}
+		if err == nil && r.Kind != recordMove && r.Kind != recordCopy && r.Kind != recordExtract {
+			err = errors.New("an entry is of an unknown kind")
+		}
 		if err != nil {
 			return nil, fmt.Errorf("the history file %s is damaged (%w); move it aside to start a new one", short(h.path), err)
 		}
@@ -113,35 +128,47 @@ func (h *history) write(records []record) error {
 	return os.Rename(tmp.Name(), h.path)
 }
 
-// importFile moves src to dst and records it.
-func importFile(src, dst string) error {
+// logImport runs do, which changes files, and adds the entry it returns to the
+// history. The entry is recorded even if do also returns an error, unless it has
+// no destination.
+func logImport(do func() (record, error)) error {
 	h, err := openHistory()
 	if err != nil {
 		return err
 	}
 	defer h.close()
-	// Read first, so that nothing is moved if the log is unusable.
+	// Read first, so that nothing is changed if the log is unusable.
 	records, err := h.read()
 	if err != nil {
 		return err
 	}
-	if err := move(src, dst); err != nil {
+	r, err := do()
+	if r.To == "" {
 		return err
 	}
-	info, err := os.Lstat(dst)
-	if err == nil {
-		records = append(records, record{
-			From:    src,
-			To:      dst,
-			Size:    info.Size(),
-			ModTime: info.ModTime(),
-		})
-		err = h.write(records)
+	if werr := h.write(append(records, r)); werr != nil {
+		return errors.Join(err, fmt.Errorf("%s was created, but undo could not be recorded: %w", printable(r.To), werr))
 	}
-	if err != nil {
-		return fmt.Errorf("the file was moved to %s, but undo could not be recorded: %w", printable(dst), err)
-	}
-	return nil
+	return err
+}
+
+// importFile moves src to dst and records it.
+func importFile(src, dst string) error { return importWith(recordMove, move, src, dst) }
+
+// copyFile copies src to dst and records it.
+func copyFile(src, dst string) error { return importWith(recordCopy, copyKeep, src, dst) }
+
+func importWith(kind string, transfer func(src, dst string) error, src, dst string) error {
+	return logImport(func() (record, error) {
+		if err := transfer(src, dst); err != nil {
+			return record{}, err
+		}
+		info, err := os.Lstat(dst)
+		if err != nil {
+			return record{}, fmt.Errorf("%s was created, but undo could not be recorded: %w", printable(dst), err)
+		}
+		return record{Kind: kind, From: src, To: dst, Size: info.Size(), ModTime: info.ModTime()}, nil
+	})
 }
 
 // FAT volumes store times in steps of two seconds, so a remount can shift a
@@ -166,6 +193,11 @@ func lastImport() (h *history, last record, rest []record, err error) {
 	return h, records[n], records[:n], nil
 }
 
+// unchanged reports whether a file still is as recorded.
+func (r record) unchanged(info fs.FileInfo) bool {
+	return info.Mode().IsRegular() && info.Size() == r.Size && info.ModTime().Sub(r.ModTime).Abs() < timeSlack
+}
+
 // undo reverses the most recent import and returns it. It never discards an
 // entry it could not undo: the file may be on a volume that is not mounted.
 func undo() (record, error) {
@@ -178,30 +210,47 @@ func undo() (record, error) {
 	refuse := func(format string, args ...any) (record, error) {
 		return r, fmt.Errorf("not undone: "+format+"\nThe entry is kept; `take undo --skip` discards it.", args...)
 	}
-	info, err := os.Lstat(r.To)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return refuse("%s is not there (moved, deleted, or on a volume that is not mounted)", short(r.To))
-	case err != nil:
-		return refuse("%w", err)
-	case !info.Mode().IsRegular() || info.Size() != r.Size || info.ModTime().Sub(r.ModTime).Abs() >= timeSlack:
-		return refuse("%s appears to have changed since it was imported", short(r.To))
+	reverse := r.undoFile
+	if r.Kind == recordExtract {
+		reverse = r.undoExtract
 	}
-	if _, err := os.Stat(filepath.Dir(r.From)); errors.Is(err, fs.ErrNotExist) {
-		return refuse("the original folder %s no longer exists", short(filepath.Dir(r.From)))
-	}
-
-	err = move(r.To, r.From)
-	if errors.Is(err, errExists) {
-		return refuse("%s is occupied", short(r.From))
-	} else if err != nil {
+	if err := reverse(); err != nil {
 		return refuse("%w", err)
 	}
 	if err := h.write(rest); err != nil {
-		return r, fmt.Errorf("restored %s to %s, but the history could not be updated: %w\n"+
-			"It still lists this import; once that is fixed, `take undo --skip` removes it.", short(r.To), short(r.From), err)
+		return r, fmt.Errorf("%s, but the history could not be updated: %w\n"+
+			"It still lists this import; once that is fixed, `take undo --skip` removes it.", undone(r), err)
 	}
 	return r, nil
+}
+
+// undoFile reverses a move or a copy.
+func (r record) undoFile() error {
+	info, err := os.Lstat(r.To)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("%s is not there (moved, deleted, or on a volume that is not mounted)", short(r.To))
+	case err != nil:
+		return err
+	case !r.unchanged(info):
+		return fmt.Errorf("%s appears to have changed since it was imported", short(r.To))
+	}
+	if r.Kind == recordCopy {
+		if _, err := trash(r.To); err != nil {
+			return fmt.Errorf("could not move %s to the Trash: %w", short(r.To), err)
+		}
+		return nil
+	}
+	if _, err := os.Stat(filepath.Dir(r.From)); errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the original folder %s no longer exists", short(filepath.Dir(r.From)))
+	}
+	err = move(r.To, r.From)
+	if errors.Is(err, errExists) {
+		return fmt.Errorf("%s is occupied", short(r.From))
+	} else if err != nil {
+		return err
+	}
+	return nil
 }
 
 // skipUndo discards the most recent entry without touching any file.
