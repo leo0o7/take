@@ -57,6 +57,10 @@ const (
 	toolTimeout  = 3 * time.Second
 )
 
+// How long a document with text waits for its page before showing the text. A
+// variable so that tests can lower it.
+var foregroundTimeout = 3 * time.Second
+
 // previewer draws one file into the preview window.
 type previewer struct {
 	out        io.Writer
@@ -107,6 +111,15 @@ func (p *previewer) image(ctx context.Context, file entry, rows int) bool {
 	return err == nil && drawImage(p.out, thumb, p.cols, rows) == nil
 }
 
+// page draws the first page of a document whose text can be shown instead, and
+// so does not wait as long for it. Running out of this time is not remembered
+// as a failure.
+func (p *previewer) page(ctx context.Context, file entry) bool {
+	ctx, cancel := context.WithTimeout(ctx, foregroundTimeout)
+	defer cancel()
+	return p.image(ctx, file, p.rows-1)
+}
+
 var pageCount = regexp.MustCompile(`(?m)^Pages:\s+(\d+)$`)
 
 func (p *previewer) pdf(ctx context.Context, file entry, bytes int64) {
@@ -129,7 +142,7 @@ func (p *previewer) pdf(ctx context.Context, file entry, bytes int64) {
 		}
 	}
 	fmt.Fprintln(p.out, header)
-	if !p.textMode && p.image(ctx, file, p.rows-1) {
+	if !p.textMode && p.page(ctx, file) {
 		return
 	}
 
@@ -153,8 +166,9 @@ func (p *previewer) office(ctx context.Context, file entry, bytes int64) bool {
 		return false
 	}
 	defer doc.Close()
-	header := strings.ToUpper(filepath.Ext(file.Name)[1:]) + " · " + size(bytes)
-	if p.graphics && hasText(file.Name) {
+	header := strings.ToUpper(doc.format) + " · " + size(bytes)
+	hasText := doc.hasText()
+	if p.graphics && hasText {
 		if p.textMode {
 			header += " · ctrl-p: page"
 		} else {
@@ -162,8 +176,13 @@ func (p *previewer) office(ctx context.Context, file entry, bytes int64) bool {
 		}
 	}
 	fmt.Fprintln(p.out, header)
-	textWanted := p.textMode && hasText(file.Name)
-	if !textWanted && p.image(ctx, file, p.rows-1) {
+	switch {
+	case !hasText:
+		if !p.image(ctx, file, p.rows-1) && !p.text(ctx, file) {
+			p.details(file)
+		}
+		return true
+	case !p.textMode && p.page(ctx, file):
 		return true
 	}
 
@@ -174,7 +193,7 @@ func (p *previewer) office(ctx context.Context, file entry, bytes int64) bool {
 	case err == nil:
 		fmt.Fprint(p.out, "no text in this file")
 	// Better the page than nothing, if it was the text that was asked for.
-	case textWanted && p.image(ctx, file, p.rows-1):
+	case p.textMode && p.page(ctx, file):
 	case !p.text(ctx, file):
 		p.details(file)
 	}
@@ -248,7 +267,7 @@ func textFlag(sessionPath string) string {
 }
 
 func (s *session) toggleText(sessionPath string, args []string) error {
-	if file, ok := s.current(args); !ok || !hasText(file.Name) {
+	if file, ok := s.current(args); !ok || !hasText(file) {
 		return nil
 	}
 	flag := textFlag(sessionPath)

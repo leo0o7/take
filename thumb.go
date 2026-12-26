@@ -106,14 +106,15 @@ func lasting(err error) bool {
 func makeThumbnail(ctx context.Context, dir, path, out string) error {
 	k := kindOf(path)
 	var width, height int
+	var doc *office
 	var err error
 	switch k {
 	case kindPDF:
 		err = readablePDF(ctx, path)
 	case kindOffice:
-		var doc *office
 		if doc, err = openOffice(path); err == nil {
-			doc.Close()
+			defer doc.Close()
+			err = doc.verify(ctx)
 		}
 	default:
 		width, height, err = imageSize(ctx, path)
@@ -133,10 +134,25 @@ func makeThumbnail(ctx context.Context, dir, path, out string) error {
 
 	made := filepath.Join(tmp, "image.png")
 	if k == kindPDF || k == kindOffice {
-		if _, _, err := runTool(ctx, thumbTimeout, 4096, nil, "qlmanage", "-t", "-s", strconv.Itoa(thumbPixels), "-o", tmp, path); err != nil {
+		args, source := []string{"-t", "-s", strconv.Itoa(thumbPixels), "-o", tmp}, path
+		if doc != nil {
+			if uti := contentTypes[doc.format]; uti != "" {
+				args = append(args, "-c", uti)
+			}
+			if doc.skip > 0 {
+				source = filepath.Join(tmp, rtfCopy)
+				if err := doc.copyRTF(source); err != nil {
+					return err
+				}
+			}
+		}
+		if _, _, err := runTool(ctx, thumbTimeout, 4096, nil, "qlmanage", append(args, source)...); err != nil {
 			return err
 		}
 		// qlmanage names its output after the source.
+		if source != path {
+			os.Remove(source)
+		}
 		if pngs, _ := os.ReadDir(tmp); len(pngs) == 1 {
 			made = filepath.Join(tmp, pngs[0].Name())
 		}
@@ -159,6 +175,22 @@ func makeThumbnail(ctx context.Context, dir, path, out string) error {
 		return errNoThumbnail
 	}
 	return os.Rename(made, out)
+}
+
+// The name under which an RTF file is copied for Quick Look, which cannot read
+// one that starts with blank space.
+const rtfCopy = "source.rtf"
+
+func (o *office) copyRTF(dst string) error {
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := io.Copy(f, io.NewSectionReader(o.f, o.skip, o.size-o.skip)); err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 // readablePDF fails for a PDF that pdfinfo cannot read: qlmanage tends to hang
@@ -315,7 +347,9 @@ func removeTmp(dir string) {
 	}
 	for _, d := range dirents {
 		source, png := strings.CutSuffix(d.Name(), ".png")
-		if k := kindOf(source); d.Type().IsRegular() && png && (source == "image" || k == kindPDF || k == kindOffice) {
+		k := kindOf(source)
+		made := png && (source == "image" || k == kindPDF || k == kindOffice) || d.Name() == rtfCopy
+		if d.Type().IsRegular() && made {
 			os.Remove(filepath.Join(dir, d.Name()))
 		}
 	}

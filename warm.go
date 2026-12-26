@@ -17,26 +17,35 @@ func startWarming(ctx context.Context, dir string, files []entry) (stop func()) 
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		prune(dir, cacheEntries, cacheBytes)
-		next := make(chan string)
-		for range warmWorkers {
-			wg.Go(func() {
-				for path := range next {
-					if ctx.Err() == nil {
-						// A failure shows up again in the preview.
-						thumbnail(ctx, dir, path)
-					}
-				}
-			})
-		}
-		defer close(next)
+		var office, rest []string
 		for _, f := range files[:min(len(files), warmFiles)] {
-			if k := kindOf(f.Name); k != kindPDF && k != kindImage && k != kindOffice {
-				continue
+			switch kindOf(f.Name) {
+			case kindPDF, kindImage:
+				rest = append(rest, f.Path)
+			case kindOffice:
+				office = append(office, f.Path)
 			}
-			select {
-			case next <- f.Path:
-			case <-ctx.Done():
-				return
+		}
+		// Quick Look can need a great deal of memory for an office document:
+		// those are made one at a time.
+		for _, queue := range []struct {
+			paths   []string
+			workers int
+		}{{rest, warmWorkers}, {office, 1}} {
+			next := make(chan string, len(queue.paths))
+			for _, path := range queue.paths {
+				next <- path
+			}
+			close(next)
+			for range queue.workers {
+				wg.Go(func() {
+					for path := range next {
+						if ctx.Err() == nil {
+							// A failure shows up again in the preview.
+							thumbnail(ctx, dir, path)
+						}
+					}
+				})
 			}
 		}
 	})
