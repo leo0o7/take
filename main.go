@@ -36,7 +36,7 @@ func run(args []string) error {
 			if err != nil {
 				return err
 			}
-			fmt.Printf("restored %s to %s\n", short(r.To), short(r.From))
+			fmt.Println(undone(r))
 			return nil
 		case len(args) == 2 && args[0] == "undo" && args[1] == "--skip":
 			r, err := skipUndo()
@@ -75,6 +75,14 @@ func run(args []string) error {
 		return err
 	}
 	return takeFile(file, filepath.Join(dest, name))
+}
+
+// undone says what undoing r did.
+func undone(r record) string {
+	if r.Kind == recordCopy {
+		return fmt.Sprintf("moved the copy %s to the Trash", short(r.To))
+	}
+	return fmt.Sprintf("restored %s to %s", short(r.To), short(r.From))
 }
 
 func sourceDir() (string, error) {

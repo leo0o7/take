@@ -11,6 +11,7 @@ import (
 func setup(t *testing.T) (from, to string) {
 	t.Helper()
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TAKE_TRASH_DIR", t.TempDir())
 	return t.TempDir(), t.TempDir()
 }
 
