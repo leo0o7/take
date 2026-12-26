@@ -11,7 +11,7 @@ import (
 )
 
 const usage = `usage: take [--inline]   pick a download and move it here
-                         (ctrl-y copy, ctrl-o move and open, ctrl-x unzip)
+                         (ctrl-o open, ctrl-y copy, ctrl-x unzip)
        take undo         reverse the most recent import
        take undo --skip  discard the latest history entry without moving anything`
 
@@ -119,8 +119,5 @@ func takeFile(file entry, action, dst string) error {
 		return err
 	}
 	fmt.Println(success(fmt.Sprintf("%s %s → %s", done, printable(filepath.Base(file.Path)), printable(short(dst)))))
-	if action != actionOpen {
-		return nil
-	}
-	return openFile(dst)
+	return nil
 }

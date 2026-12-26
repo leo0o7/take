@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,38 +80,27 @@ func howToOpen(path string) (opener, error) {
 	return openSystem, nil
 }
 
-// openFile opens a file that was just moved. It does not return if it starts an
-// editor. TAKE_OPENER replaces `open` (tests rely on this).
-func openFile(path string) error {
-	how, err := howToOpen(path)
-	if err != nil {
-		return fmt.Errorf("moved, but not opened: %w", err)
+var errNotOpenable = errors.New("not opened: only text and known documents can be")
+
+// editCommand edits path in $EDITOR. It goes through the shell, as $EDITOR may
+// carry arguments; the path is an argument, never part of the script.
+func editCommand(path string) *exec.Cmd {
+	editor := strings.TrimSpace(os.Getenv("EDITOR"))
+	if editor == "" {
+		editor = "nvim"
 	}
-	switch how {
-	case openEditor:
-		editor := strings.TrimSpace(os.Getenv("EDITOR"))
-		if editor == "" {
-			editor = "nvim"
-		}
-		// Through the shell, as $EDITOR may carry arguments. The path is an
-		// argument, never part of the script. The editor replaces take.
-		err = syscall.Exec("/bin/sh", []string{"sh", "-c", editor + ` "$@"`, "sh", path}, os.Environ())
-	case openSystem:
-		program := os.Getenv("TAKE_OPENER")
-		if program == "" {
-			program = "/usr/bin/open"
-		}
-		cmd := exec.Command(program, path)
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-		err = cmd.Run()
-	default:
-		return errors.New("moved, but not opened: take only opens text and known documents, " +
-			"and " + short(path) + " is neither")
+	cmd := exec.Command("/bin/sh", "-c", editor+` "$@"`, "sh", path)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return cmd
+}
+
+// openWithSystem hands path to macOS `open`, which returns at once.
+// TAKE_OPENER replaces it (tests rely on this).
+func openWithSystem(path string) error {
+	program := os.Getenv("TAKE_OPENER")
+	if program == "" {
+		program = "/usr/bin/open"
 	}
-	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("moved, but not opened: %s is not installed", printable(err.Error()))
-	} else if err != nil {
-		return fmt.Errorf("moved, but not opened: %w", err)
-	}
-	return nil
+	// Its output is discarded: the caller's is read by fzf as actions.
+	return exec.Command(program, path).Run()
 }

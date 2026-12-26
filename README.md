@@ -40,15 +40,15 @@ prompt says which:
 |--------|--------|
 | Enter  | move |
 | Ctrl-Y | copy; the file also stays in Downloads |
-| Ctrl-O | move, then open |
+| Ctrl-O | open it where it is, and stay in the list |
 | Ctrl-X | extract a ZIP into a new folder, then move the ZIP to the Trash |
 
 Ctrl-O opens text, Markdown, code and scripts in `$EDITOR` (default `nvim`), in
-the pane `take` was run from. Of the rest it hands only known documents to
+the picker's own window; quitting the editor returns to the list. Of the rest it hands only known documents to
 `open`: PDF, RTF and EPUB, pictures, audio and video, Office, OpenDocument and
 iWork files, and archives and disk images. Anything else (programs, installer
-packages, Finder aliases, macro-enabled Office files, unknown types) is moved
-but not opened. HTML is edited as text and never opened in a browser.
+packages, Finder aliases, macro-enabled Office files, unknown types) is not
+opened. HTML is edited as text and never opened in a browser.
 `TAKE_OPENER` replaces `open`.
 
 Ctrl-X reads ZIP files only, and not encrypted ones. A single folder at the top

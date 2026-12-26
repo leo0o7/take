@@ -53,8 +53,8 @@ func TestHowToOpen(t *testing.T) {
 func TestBlankEditor(t *testing.T) {
 	// A blank $EDITOR means nvim, here a stand-in; the file itself is not run.
 	if os.Getenv("TAKE_TEST_EDIT") != "" {
-		openFile(os.Getenv("TAKE_TEST_EDIT"))
-		return
+		editCommand(os.Getenv("TAKE_TEST_EDIT")).Run()
+		os.Exit(0)
 	}
 	dir := t.TempDir()
 	file, nvim := filepath.Join(dir, "a.sh"), filepath.Join(dir, "nvim")

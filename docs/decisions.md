@@ -43,3 +43,7 @@ ZIP's central directory, not the local headers, and pictures are not expanded.
 
 ## 2026-12-26: Ctrl-T toggles page and text
 Ctrl-P and Ctrl-N are kept for moving up and down.
+
+## 2026-12-26: Ctrl-O opens in place
+It opens the file in Downloads and keeps the picker open, so that the file can be
+looked at before deciding. "Move and open" is dropped: Ctrl-O, then Enter.
