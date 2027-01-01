@@ -19,7 +19,7 @@ func take(t *testing.T, from, to, name string) (src, dst string) {
 	t.Helper()
 	src, dst = filepath.Join(from, name), filepath.Join(to, "new-"+name)
 	write(t, src, name)
-	if err := importFile(src, dst); err != nil {
+	if err := importFile("", src, dst); err != nil {
 		t.Fatal(err)
 	}
 	return src, dst
@@ -98,8 +98,8 @@ func TestUndoKeepsWhatItCannotUndo(t *testing.T) {
 	wantUndoError(t, "changed")
 	wantUndoError(t, "changed")
 	gone(t, src2)
-	if r, err := skipUndo(); err != nil || r.To != dst2 {
-		t.Fatalf("skipUndo = %+v, %v", r, err)
+	if rs, err := skipUndo(); err != nil || len(rs) != 1 || rs[0].To != dst2 {
+		t.Fatalf("skipUndo = %+v, %v", rs, err)
 	}
 	read(t, dst2)
 	if _, err := undo(); err != nil {
@@ -161,7 +161,7 @@ func TestImportRefusesExisting(t *testing.T) {
 	src, dst := filepath.Join(from, "a"), filepath.Join(to, "a")
 	write(t, src, "new")
 	write(t, dst, "old")
-	if err := importFile(src, dst); err != errExists {
+	if err := importFile("", src, dst); err != errExists {
 		t.Fatalf("err = %v", err)
 	}
 	wantUndoError(t, "nothing to undo")

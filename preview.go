@@ -358,16 +358,16 @@ func (s *session) toggleText(sessionPath string, args []string) error {
 // current is the file being previewed: the chosen one while naming, wherever
 // the cursor is, and otherwise the one at the index fzf passed.
 func (s *session) current(args []string) (entry, bool) {
-	n := s.Chosen
-	if n < 0 {
-		// {n} is empty when nothing matches.
-		if len(args) != 1 {
-			return entry{}, false
-		}
-		var err error
-		if n, err = strconv.Atoi(args[0]); err != nil || n < 0 || n >= len(s.Files) {
-			return entry{}, false
-		}
+	if s.naming() {
+		return s.namingFile(), true
+	}
+	// {n} is empty when nothing matches.
+	if len(args) != 1 {
+		return entry{}, false
+	}
+	n, err := strconv.Atoi(args[0])
+	if err != nil || n < 0 || n >= len(s.Files) {
+		return entry{}, false
 	}
 	return s.Files[n], true
 }

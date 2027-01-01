@@ -90,7 +90,7 @@ func TestExtractAndUndo(t *testing.T) {
 		item{name: "\x82t\x82.txt", body: "cp437"},
 	)
 	// The extra top-level file means "top" is kept.
-	if err := extractImport(src, dst); err != nil {
+	if err := extractImport("", src, dst); err != nil {
 		t.Fatal(err)
 	}
 	holds(t, dst, "top", "été.txt")
@@ -112,7 +112,7 @@ func TestExtractAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := read(t, src)
-	if err := extractImport(src, dst); err != nil {
+	if err := extractImport("", src, dst); err != nil {
 		t.Fatal(err)
 	}
 	gone(t, src)
@@ -191,7 +191,7 @@ func TestExtractRefuses(t *testing.T) {
 			from, to := setup(t)
 			src := filepath.Join(from, "a.zip")
 			writeZip(t, src, c.items...)
-			err := extractImport(src, filepath.Join(to, "out"))
+			err := extractImport("", src, filepath.Join(to, "out"))
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
@@ -207,7 +207,7 @@ func TestExtractDamagedHugeAndInterrupted(t *testing.T) {
 	src, dst := filepath.Join(from, "a.zip"), filepath.Join(to, "out")
 	fails := func(want string) {
 		t.Helper()
-		if err := extractImport(src, dst); err == nil || !strings.Contains(err.Error(), want) {
+		if err := extractImport("", src, dst); err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("err = %v, want %q", err, want)
 		}
 		holds(t, to)
@@ -241,7 +241,7 @@ func TestExtractDamagedHugeAndInterrupted(t *testing.T) {
 	if err := os.Mkdir(dst, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := extractImport(src, dst); err != errExists {
+	if err := extractImport("", src, dst); err != errExists {
 		t.Fatalf("err = %v", err)
 	}
 	holds(t, dst)
@@ -252,7 +252,7 @@ func TestExtractKeepsBundle(t *testing.T) {
 	from, to := setup(t)
 	src, dst := filepath.Join(from, "a.zip"), filepath.Join(to, "out")
 	writeZip(t, src, item{name: "My.app/Contents/Info.plist", body: "x"})
-	if err := extractImport(src, dst); err != nil {
+	if err := extractImport("", src, dst); err != nil {
 		t.Fatal(err)
 	}
 	holds(t, dst, "My.app")
@@ -264,12 +264,12 @@ func TestExtractCountsFolders(t *testing.T) {
 	writeZip(t, src, item{name: "a/b/c/f", body: "x"}, item{name: "a/b/g", body: "x"}, item{name: "a/b/"})
 	defer func(n int) { maxZipEntries = n }(maxZipEntries)
 	maxZipEntries = 4 // two files and the folders a, a/b, a/b/c
-	if err := extractImport(src, dst); err == nil || !strings.Contains(err.Error(), "entries and folders") {
+	if err := extractImport("", src, dst); err == nil || !strings.Contains(err.Error(), "entries and folders") {
 		t.Fatalf("err = %v", err)
 	}
 	holds(t, to)
 	maxZipEntries = 5
-	if err := extractImport(src, dst); err != nil {
+	if err := extractImport("", src, dst); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -313,7 +313,7 @@ func TestExtractPermissionsAndBackslashes(t *testing.T) {
 		item{name: `top/a\b`, body: "x"}, // a legal name on Unix
 	)
 	// Python and others mark directories by the name's "/" alone.
-	if err := extractImport(src, dst); err != nil {
+	if err := extractImport("", src, dst); err != nil {
 		t.Fatal(err)
 	}
 	holds(t, dst, `a\b`, "plain", "private", "secret", "tool", "win")
@@ -344,7 +344,7 @@ func TestCorruptDeflateIsDamage(t *testing.T) {
 	}
 	data[at] = 0x07 // a deflate block of a reserved type
 	write(t, src, string(data))
-	if err := extractImport(src, filepath.Join(to, "out")); err == nil || !strings.Contains(err.Error(), "it is damaged") {
+	if err := extractImport("", src, filepath.Join(to, "out")); err == nil || !strings.Contains(err.Error(), "it is damaged") {
 		t.Fatalf("err = %v", err)
 	}
 	holds(t, to)
@@ -358,7 +358,7 @@ func TestUndoExtractAfterPuttingTheZipBack(t *testing.T) {
 	}
 	src, dst := filepath.Join(sub, "a.zip"), filepath.Join(to, "out")
 	writeZip(t, src, item{name: "a", body: "x"})
-	if err := extractImport(src, dst); err != nil {
+	if err := extractImport("", src, dst); err != nil {
 		t.Fatal(err)
 	}
 	trashed := filepath.Join(os.Getenv("TAKE_TRASH_DIR"), "a.zip")

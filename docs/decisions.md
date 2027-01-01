@@ -45,3 +45,15 @@ Ctrl-P and Ctrl-N are kept for moving up and down.
 ## 2026-12-26: Ctrl-O opens in place
 It opens the file in Downloads and keeps the picker open, so that the file can be
 looked at before deciding. "Move and open" is dropped: Ctrl-O, then Enter.
+
+## 2027-01-01: several files, and asking for names
+- Tab selects (and moves down). Enter, Ctrl-Y and Ctrl-X act on the selection, or on
+  the current file if nothing is selected.
+- Enter moves straight away under suggested names. Ctrl-R turns rename mode on for the
+  run; then each file gets a name prompt in turn. Ctrl-R is free in fzf and in take.
+- Nothing moves unless every file can: a taken name, or two files with the same name,
+  refuses the whole selection.
+- One run's imports share a batch ID in the history, so one `take undo` reverses them
+  together; undo stops at the first file it cannot reverse and keeps the rest.
+- Ctrl-O acts on the current file only.
+- Rename mode is not remembered between runs.

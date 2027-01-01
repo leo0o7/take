@@ -4,7 +4,7 @@
 
 <p align="center">
   just downloaded that lecture pdf?<br>
-  <code>cd</code> to where it belongs, run <code>take</code>, hit <kbd>Enter</kbd> twice.
+  <code>cd</code> to where it belongs, run <code>take</code>, hit <kbd>Enter</kbd>.
 </p>
 
 <p align="center">
@@ -12,8 +12,9 @@
 </p>
 
 the newest downloads come first, and you see what's inside each one before you
-touch it. the first <kbd>Enter</kbd> picks a file and suggests a tidy name, the
-second moves it here. changed your mind? `take undo`.
+touch it. <kbd>Enter</kbd> moves the file here under a tidy suggested name. press
+<kbd>Ctrl</kbd> + <kbd>R</kbd> first if you want to type the name yourself, or
+select several files with <kbd>Tab</kbd>. changed your mind? `take undo`.
 
 works inside tmux (as a floating pane) and out of it. macOS only.
 
@@ -47,14 +48,20 @@ nice to have:
 
 | key | what it does |
 |---|---|
-| <kbd>Enter</kbd> | move it here |
+| <kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd> | select a file and move on, up or down |
+| <kbd>Enter</kbd> | move it here, under its suggested name |
+| <kbd>Ctrl</kbd> + <kbd>R</kbd> | ask for names first, until you press it again |
 | <kbd>Ctrl</kbd> + <kbd>Y</kbd> | copy it here, keeping the original in Downloads |
 | <kbd>Ctrl</kbd> + <kbd>X</kbd> | unzip into a new folder here, and trash the ZIP |
 | <kbd>Ctrl</kbd> + <kbd>O</kbd> | open it where it is, and stay in the list |
 | <kbd>Ctrl</kbd> + <kbd>T</kbd> | flip a document between its page and its text |
 | <kbd>Esc</kbd> | back to the list, or quit |
 
-move, copy and unzip all ask for a name first.
+Enter, Ctrl-Y and Ctrl-X act on the selection, or on the current file if nothing
+is selected. With rename on, each of them asks for a name for each file in turn,
+Esc going back to the list; the header says "rename on" while it is. Without it
+they go straight through, with suggested names. If a name is taken, or two
+files would get the same one, nothing is moved.
 
 ### a few tricks
 
@@ -74,7 +81,8 @@ take undo --skip   # forget the latest import without touching any file
 ```
 
 a move goes back to Downloads, a copy goes to the Trash, and an unzip takes the
-ZIP out of the Trash and puts the folder there.
+ZIP out of the Trash and puts the folder there. Everything picked in one run is
+undone by one `take undo`, and `take undo` keeps going back one run at a time.
 
 ### config
 

@@ -35,7 +35,7 @@ func TestCopyKeepsSourceAndMetadata(t *testing.T) {
 	}
 	t.Cleanup(func() { exec.Command("chflags", "nouchg", src).Run() })
 	before, _ := os.Stat(src)
-	if err := copyFile(src, dst); err != nil {
+	if err := copyFile("", src, dst); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(dst)
@@ -48,12 +48,12 @@ func TestCopyKeepsSourceAndMetadata(t *testing.T) {
 	if out, err := exec.Command("xattr", "-p", attr, dst).Output(); err != nil || !strings.Contains(string(out), "Safari") {
 		t.Errorf("quarantine = %q, %v", out, err)
 	}
-	if err := copyFile(src, dst); !errors.Is(err, errExists) {
+	if err := copyFile("", src, dst); !errors.Is(err, errExists) {
 		t.Fatalf("err = %v, want errExists", err)
 	}
-	r, err := undo()
-	if err != nil || r.Kind != recordCopy {
-		t.Fatalf("undo = %+v, %v", r, err)
+	rs, err := undo()
+	if err != nil || len(rs) != 1 || rs[0].Kind != recordCopy {
+		t.Fatalf("undo = %+v, %v", rs, err)
 	}
 	gone(t, dst)
 	read(t, src)
@@ -65,7 +65,7 @@ func TestUndoKeepsChangedCopy(t *testing.T) {
 	from, to := setup(t)
 	src, dst := filepath.Join(from, "a"), filepath.Join(to, "a")
 	write(t, src, "content")
-	if err := copyFile(src, dst); err != nil {
+	if err := copyFile("", src, dst); err != nil {
 		t.Fatal(err)
 	}
 	write(t, dst, "edited")
