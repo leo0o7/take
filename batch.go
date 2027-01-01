@@ -19,19 +19,11 @@ type planned struct {
 	dst  string
 }
 
-// naming reports whether the chosen files are being given names, one at a time.
+// naming reports whether a single file is being given its name.
 func (s *session) naming() bool { return len(s.Chosen) > 0 }
 
 // namingFile is the chosen file whose name is being typed.
-func (s *session) namingFile() entry { return s.Files[s.Chosen[s.Step]] }
-
-// namePrompt names the action at the prompt, with the step for several files.
-func (s *session) namePrompt() string {
-	if len(s.Chosen) <= 1 {
-		return actionPrompts[s.Action]
-	}
-	return fmt.Sprintf("%s %d/%d ❯ ", actionVerbs[s.Action], s.Step+1, len(s.Chosen))
-}
+func (s *session) namingFile() entry { return s.Files[s.Chosen[0]] }
 
 // suggest is the name a file gets when it is taken without being asked for one.
 func suggest(action, original string) (string, error) {
@@ -41,23 +33,37 @@ func suggest(action, original string) (string, error) {
 	return validName(suggestName(original))
 }
 
-// suggestAll gives each of the files at idx its suggested name. It returns an
-// error if any of them cannot be taken, so that nothing moves unless all can.
+// suggestAll gives each of the files at idx its suggested name, and checks them
+// all. It returns an error if any cannot be taken, so that nothing moves unless
+// every file can.
 func (s *session) suggestAll(idx []int, action string) ([]string, error) {
-	names := make([]string, 0, len(idx))
+	names := make([]string, len(idx))
+	for i, file := range idx {
+		names[i], _ = suggest(action, s.Files[file].Name)
+	}
+	return s.checkNames(idx, names, action)
+}
+
+// checkNames validates a name for each of the files at idx, and returns them
+// trimmed. It returns an error if any of them cannot be taken, or two would get
+// the same name.
+func (s *session) checkNames(idx []int, names []string, action string) ([]string, error) {
+	out := make([]string, len(names))
 	var err error
-	for _, i := range idx {
-		file := s.Files[i]
-		name, nerr := suggest(action, file.Name)
-		names = append(names, name)
+	for i, typed := range names {
+		file := s.Files[idx[i]]
+		name, nerr := validName(typed)
+		if nerr != nil {
+			if err == nil {
+				err = fmt.Errorf("%s: %w", printable(file.Name), nerr)
+			}
+			continue
+		}
+		out[i] = name
 		if err != nil {
 			continue
 		}
-		if nerr != nil {
-			err = fmt.Errorf("%s: %w", printable(file.Name), nerr)
-			continue
-		}
-		for _, earlier := range names[:len(names)-1] {
+		for _, earlier := range out[:i] {
 			if strings.EqualFold(earlier, name) {
 				err = fmt.Errorf("two files would both be called %s", printable(name))
 				break
@@ -67,7 +73,7 @@ func (s *session) suggestAll(idx []int, action string) ([]string, error) {
 			err = s.vacant(file, filepath.Join(s.Dest, name), action)
 		}
 	}
-	return names, err
+	return out, err
 }
 
 // vacant reports why file cannot be imported to dst, or returns nil if it can.

@@ -93,15 +93,3 @@ func TestChosenIndexes(t *testing.T) {
 		}
 	}
 }
-
-func TestRenameHeaderCountsFiles(t *testing.T) {
-	dir := t.TempDir()
-	s := &session{Files: []entry{{Path: "/x/a.pdf", Name: "a.pdf"}, {Path: "/x/b.pdf", Name: "b.pdf"}},
-		Dest: dir, Chosen: []int{0, 1}, Step: 1, Action: actionMove}
-	if h := s.header("c.pdf"); !strings.Contains(h, "(2 of 2)") || !strings.HasSuffix(h, "as c.pdf") {
-		t.Fatalf("header = %q", h)
-	}
-	if p := s.namePrompt(); !strings.Contains(p, "2/2") {
-		t.Fatalf("prompt = %q", p)
-	}
-}
