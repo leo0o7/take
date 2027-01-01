@@ -50,8 +50,9 @@ looked at before deciding. "Move and open" is dropped: Ctrl-O, then Enter.
 - Tab selects (and moves down). Enter, Ctrl-Y and Ctrl-X act on the selection, or on
   the current file if nothing is selected.
 - Enter moves straight away under suggested names. Ctrl-R turns rename mode on, and it
-  stays on across runs. One file gets a name prompt; several open in $EDITOR, one line
-  each. Ctrl-R is free in fzf and in take.
+  stays on across runs. Each file gets a name prompt in turn. Ctrl-R is free in fzf and
+  in take.
+- Tried and reverted: naming several files in $EDITOR, one line each. Hard to follow.
 - Nothing moves unless every file can: a taken name, or two files with the same name,
   refuses the whole selection.
 - One run's imports share a batch ID in the history, so one `take undo` reverses them
