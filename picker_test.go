@@ -9,7 +9,7 @@ import (
 func TestHeaderShowsResultingName(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "taken.pdf"), "x")
-	s := &session{Files: []entry{{Path: "/nowhere/a.PDF", Name: "a.PDF"}}, Dest: dir, Chosen: 0}
+	s := &session{Files: []entry{{Path: "/nowhere/a.PDF", Name: "a.PDF"}}, Dest: dir, Chosen: []int{0}}
 	for typed, want := range map[string]string{
 		"  report ": "\nas report.PDF",
 		"x.txt":     "\nas x.txt",

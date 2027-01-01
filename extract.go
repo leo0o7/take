@@ -503,9 +503,10 @@ func fingerprint(dir string) (string, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), err
 }
 
-// extractImport extracts src into dst, moves src to the Trash and records both.
-func extractImport(src, dst string) error {
-	return logImport(func() (record, error) {
+// extractImport extracts src into dst, moves src to the Trash and records both
+// as part of batch.
+func extractImport(batch, src, dst string) error {
+	return logImport(batch, func() (record, error) {
 		// An interrupt stops the extraction, which then cleans up. Once the
 		// folder is in place it is ignored until the history is written.
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)

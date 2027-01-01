@@ -11,9 +11,10 @@ import (
 )
 
 const usage = `usage: take [--inline]   pick a download and move it here
-                         (ctrl-o open, ctrl-y copy, ctrl-x unzip)
-       take undo         reverse the most recent import
-       take undo --skip  discard the latest history entry without moving anything`
+                         (tab select, ctrl-r ask for names, ctrl-o open,
+                          ctrl-y copy, ctrl-x unzip)
+       take undo         reverse the most recent import, or all of a batch
+       take undo --skip  discard the latest history entries without moving anything`
 
 func main() {
 	err := run(os.Args[1:])
@@ -37,18 +38,17 @@ func run(args []string) error {
 		case strings.HasPrefix(args[0], "__"):
 			return hidden(args[0], args[1:], os.Stdout)
 		case len(args) == 1 && args[0] == "undo":
-			r, err := undo()
-			if err != nil {
-				return err
+			done, err := undo()
+			for _, r := range done {
+				fmt.Println(success(undone(r)))
 			}
-			fmt.Println(success(undone(r)))
-			return nil
+			return err
 		case len(args) == 2 && args[0] == "undo" && args[1] == "--skip":
-			r, err := skipUndo()
+			discarded, err := skipUndo()
 			if err != nil {
 				return err
 			}
-			fmt.Printf("discarded the history entry %s -> %s; no files were touched\n", short(r.From), short(r.To))
+			fmt.Printf("discarded %d history entries; no files were touched\n", len(discarded))
 			return nil
 		case len(args) == 1 && args[0] == "--inline":
 			inline = true
@@ -75,11 +75,27 @@ func run(args []string) error {
 	if len(files) == 0 {
 		return fmt.Errorf("no files in %s", short(source))
 	}
-	file, action, name, err := pick(files, dest, inline)
+	plans, action, err := pick(files, dest, inline)
 	if err != nil {
 		return err
 	}
-	return takeFile(file, action, filepath.Join(dest, name))
+	return takeAll(plans, action)
+}
+
+// takeAll imports every planned file. One that fails does not stop the others,
+// and each success is in the history, so one `take undo` reverses the lot.
+func takeAll(plans []planned, action string) error {
+	batch, err := newBatchID()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range plans {
+		if err := takeFile(batch, p.file, action, p.dst); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // undone says what undoing r did.
@@ -101,7 +117,7 @@ func sourceDir() (string, error) {
 	return filepath.Join(home, "Downloads"), err
 }
 
-func takeFile(file entry, action, dst string) error {
+func takeFile(batch string, file entry, action, dst string) error {
 	info, err := os.Lstat(file.Path)
 	if err != nil || !info.Mode().IsRegular() || info.Sys().(*syscall.Stat_t).Ino != file.Inode {
 		return fmt.Errorf("%s was removed or replaced while you were choosing", short(file.Path))
@@ -113,7 +129,7 @@ func takeFile(file entry, action, dst string) error {
 	case actionExtract:
 		do, done, not = extractImport, "extracted", "not extracted"
 	}
-	if err := do(file.Path, dst); errors.Is(err, errExists) {
+	if err := do(batch, file.Path, dst); errors.Is(err, errExists) {
 		return fmt.Errorf("%s: %s already exists", not, short(dst))
 	} else if err != nil {
 		return err

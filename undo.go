@@ -24,6 +24,8 @@ const (
 // right after the move, to notice later changes. Inode numbers are not used:
 // they are not stable across remounts on every file system.
 type record struct {
+	// Imports made by one run of take share a batch, and are undone together.
+	Batch   string    `json:"batch,omitempty"`
 	Kind    string    `json:"kind,omitempty"`
 	From    string    `json:"from"`
 	To      string    `json:"to"`
@@ -131,7 +133,7 @@ func (h *history) write(records []record) error {
 // logImport runs do, which changes files, and adds the entry it returns to the
 // history. The entry is recorded even if do also returns an error, unless it has
 // no destination.
-func logImport(do func() (record, error)) error {
+func logImport(batch string, do func() (record, error)) error {
 	h, err := openHistory()
 	if err != nil {
 		return err
@@ -146,20 +148,25 @@ func logImport(do func() (record, error)) error {
 	if r.To == "" {
 		return err
 	}
+	r.Batch = batch
 	if werr := h.write(append(records, r)); werr != nil {
 		return errors.Join(err, fmt.Errorf("%s was created, but undo could not be recorded: %w", printable(r.To), werr))
 	}
 	return err
 }
 
-// importFile moves src to dst and records it.
-func importFile(src, dst string) error { return importWith(recordMove, move, src, dst) }
+// importFile moves src to dst and records it as part of batch.
+func importFile(batch, src, dst string) error {
+	return importWith(batch, recordMove, move, src, dst)
+}
 
-// copyFile copies src to dst and records it.
-func copyFile(src, dst string) error { return importWith(recordCopy, copyKeep, src, dst) }
+// copyFile copies src to dst and records it as part of batch.
+func copyFile(batch, src, dst string) error {
+	return importWith(batch, recordCopy, copyKeep, src, dst)
+}
 
-func importWith(kind string, transfer func(src, dst string) error, src, dst string) error {
-	return logImport(func() (record, error) {
+func importWith(batch, kind string, transfer func(src, dst string) error, src, dst string) error {
+	return logImport(batch, func() (record, error) {
 		if err := transfer(src, dst); err != nil {
 			return record{}, err
 		}
@@ -175,11 +182,11 @@ func importWith(kind string, transfer func(src, dst string) error, src, dst stri
 // recorded time by less than that.
 const timeSlack = 2 * time.Second
 
-// lastImport opens the history and splits off its most recent entry.
-func lastImport() (h *history, last record, rest []record, err error) {
-	h, err = openHistory()
+// openLog opens the history and reads it. There must be something in it.
+func openLog() (*history, []record, error) {
+	h, err := openHistory()
 	if err != nil {
-		return nil, record{}, nil, err
+		return nil, nil, err
 	}
 	records, err := h.read()
 	if err == nil && len(records) == 0 {
@@ -187,10 +194,26 @@ func lastImport() (h *history, last record, rest []record, err error) {
 	}
 	if err != nil {
 		h.close()
-		return nil, record{}, nil, err
+		return nil, nil, err
 	}
-	n := len(records) - 1
-	return h, records[n], records[:n], nil
+	return h, records, nil
+}
+
+// lastGroup returns the most recent batch, latest first, and the records before
+// it. A batch is the run of records that share an ID; an import without one is a
+// batch of its own.
+func lastGroup(records []record) (group, rest []record) {
+	n := len(records)
+	k := 1
+	if n > 0 && records[n-1].Batch != "" {
+		for k < n && records[n-1-k].Batch == records[n-1].Batch {
+			k++
+		}
+	}
+	for i := n - 1; i >= n-k; i-- {
+		group = append(group, records[i])
+	}
+	return group, records[:n-k]
 }
 
 // unchanged reports whether a file still is as recorded.
@@ -198,30 +221,38 @@ func (r record) unchanged(info fs.FileInfo) bool {
 	return info.Mode().IsRegular() && info.Size() == r.Size && info.ModTime().Sub(r.ModTime).Abs() < timeSlack
 }
 
-// undo reverses the most recent import and returns it. It never discards an
-// entry it could not undo: the file may be on a volume that is not mounted.
-func undo() (record, error) {
-	h, r, rest, err := lastImport()
+// undo reverses the most recent batch, latest import first, and returns what it
+// undid. It never discards an entry it could not undo: the file may be on a
+// volume that is not mounted. Whatever is undone before a failure stays undone,
+// and is removed from the history as it goes.
+func undo() ([]record, error) {
+	h, records, err := openLog()
 	if err != nil {
-		return record{}, err
+		return nil, err
 	}
 	defer h.close()
 
-	refuse := func(format string, args ...any) (record, error) {
-		return r, fmt.Errorf("not undone: "+format+"\nThe entry is kept; `take undo --skip` discards it.", args...)
+	group, _ := lastGroup(records)
+	var done []record
+	for _, r := range group {
+		reverse := r.undoFile
+		if r.Kind == recordExtract {
+			reverse = r.undoExtract
+		}
+		if err := reverse(); err != nil {
+			if len(done) == 0 {
+				return nil, fmt.Errorf("not undone: %w\nThe entry is kept; `take undo --skip` discards it.", err)
+			}
+			return done, fmt.Errorf("undid %d of %d; not undone: %w\n%d entries are kept; `take undo --skip` discards them.",
+				len(done), len(group), err, len(group)-len(done))
+		}
+		done = append(done, r)
+		if err := h.write(records[:len(records)-len(done)]); err != nil {
+			return done, fmt.Errorf("%s, but the history could not be updated: %w\n"+
+				"It still lists these imports; once that is fixed, `take undo --skip` removes them.", undone(r), err)
+		}
 	}
-	reverse := r.undoFile
-	if r.Kind == recordExtract {
-		reverse = r.undoExtract
-	}
-	if err := reverse(); err != nil {
-		return refuse("%w", err)
-	}
-	if err := h.write(rest); err != nil {
-		return r, fmt.Errorf("%s, but the history could not be updated: %w\n"+
-			"It still lists this import; once that is fixed, `take undo --skip` removes it.", undone(r), err)
-	}
-	return r, nil
+	return done, nil
 }
 
 // undoFile reverses a move or a copy.
@@ -253,12 +284,13 @@ func (r record) undoFile() error {
 	return nil
 }
 
-// skipUndo discards the most recent entry without touching any file.
-func skipUndo() (record, error) {
-	h, r, rest, err := lastImport()
+// skipUndo discards the most recent batch without touching any file.
+func skipUndo() ([]record, error) {
+	h, records, err := openLog()
 	if err != nil {
-		return record{}, err
+		return nil, err
 	}
 	defer h.close()
-	return r, h.write(rest)
+	group, rest := lastGroup(records)
+	return group, h.write(rest)
 }

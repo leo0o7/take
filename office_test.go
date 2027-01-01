@@ -236,7 +236,7 @@ func TestOfficeImageAndToggle(t *testing.T) {
 
 	docx := filepath.Join(dir, "a.docx")
 	writeParts(t, docx, "word/document.xml", "x")
-	s := &session{Chosen: -1, Files: []entry{{Name: "a.docx", Path: docx}, {Name: "a.pages", Path: pages}}}
+	s := &session{Chosen: nil, Files: []entry{{Name: "a.docx", Path: docx}, {Name: "a.pages", Path: pages}}}
 	session := filepath.Join(dir, "session.json")
 	s.toggleText(session, []string{"1"})
 	if _, err := os.Stat(textFlag(session)); err == nil {

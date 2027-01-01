@@ -247,7 +247,7 @@ func TestRunToolLimits(t *testing.T) {
 
 func TestPreviewStaysOnTheChosenFile(t *testing.T) {
 	dir := t.TempDir()
-	s := &session{Chosen: -1}
+	s := &session{Chosen: nil}
 	for _, n := range []string{"one.txt", "two.txt"} {
 		write(t, filepath.Join(dir, n), "this is "+n)
 		s.Files = append(s.Files, entry{Path: filepath.Join(dir, n), Name: n})
@@ -267,7 +267,7 @@ func TestPreviewStaysOnTheChosenFile(t *testing.T) {
 	if got := preview(); got != "" {
 		t.Errorf("no match: %q", got)
 	}
-	s.Chosen = 0
+	s.Chosen = []int{0}
 	if got := preview("1"); got != "this is one.txt" {
 		t.Errorf("naming: %q", got)
 	}
@@ -409,7 +409,7 @@ func TestImageSizeLimits(t *testing.T) {
 
 func TestToggleOnlyOnPDFs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session.json")
-	s := &session{Chosen: -1, Files: []entry{{Name: "a.txt"}, {Name: "b.pdf"}}}
+	s := &session{Chosen: nil, Files: []entry{{Name: "a.txt"}, {Name: "b.pdf"}}}
 	toggled := func(args ...string) bool {
 		if err := s.toggleText(path, args); err != nil {
 			t.Fatal(err)
@@ -423,7 +423,7 @@ func TestToggleOnlyOnPDFs(t *testing.T) {
 	if !toggled("1") || !toggled("0") || toggled("1") {
 		t.Error("toggling a PDF")
 	}
-	s.Chosen = 1
+	s.Chosen = []int{1}
 	if !toggled("0") {
 		t.Error("toggling while naming a PDF")
 	}

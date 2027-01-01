@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -24,10 +23,12 @@ type session struct {
 	Files []entry
 	Dest  string
 
-	Chosen int    // index into Files while naming, otherwise -1
-	Action string // what will be done with it: one of the actions below
-	Name   string // accepted name; empty until then
-	Notice string // why the last key did nothing
+	Chosen []int    // the files to act on, once chosen; none while browsing
+	Names  []string // the name each chosen file will have, as far as known
+	Step   int      // while naming, the index into Chosen being named
+	Action string   // what will be done with them: one of the actions below
+	Rename bool     // whether Enter asks for names first; toggled with ctrl-r
+	Notice string   // why the last key did nothing
 
 	// How the list looked before naming, to return to it.
 	Query  string
@@ -59,7 +60,7 @@ var (
 
 // The footer lists the keys that work at the moment.
 var (
-	listFooter = hints("enter", "move", "^o", "open", "^y", "copy", "^x", "unzip", "^t", "text")
+	listFooter = hints("tab", "select", "enter", "move", "^o", "open", "^y", "copy", "^x", "unzip", "^r", "rename", "^t", "text")
 	nameFooter = hints("enter", "confirm", "esc", "back")
 )
 
@@ -71,10 +72,10 @@ func hints(pairs ...string) string {
 	return strings.Join(out, "  ")
 }
 
-// Keys that move the cursor or accept an item are disabled while naming.
+// Keys that move the cursor, select, or act on files are disabled while naming.
 const listKeys = "up,down,ctrl-j,ctrl-k,ctrl-n,ctrl-p,page-up,page-down," +
-	"left-click,right-click,double-click,scroll-up,scroll-down," +
-	"ctrl-y,ctrl-o,ctrl-x"
+	"left-click,right-click,double-click,scroll-up,scroll-down,tab,btab," +
+	"ctrl-y,ctrl-o,ctrl-x,ctrl-r"
 
 func loadSession() (*session, string, error) {
 	path := os.Getenv(sessionEnv)
@@ -117,16 +118,24 @@ func (s *session) into() string {
 }
 
 func (s *session) listHeader() string {
-	return s.into() + "\n"
+	h := s.into()
+	if s.Rename {
+		h += "\n" + paint(colorGold, "rename on")
+	}
+	return h + "\n"
 }
 
 // header describes the list, or, while naming, what accepting the typed name
 // would do.
 func (s *session) header(typed string) string {
-	if s.Chosen < 0 {
+	if !s.naming() {
 		return s.listHeader()
 	}
-	h := paint(colorMuted, actionVerbs[s.Action]+" ") + printable(s.Files[s.Chosen].Name) + "\n" + s.into() + "\n"
+	h := paint(colorMuted, actionVerbs[s.Action]+" ") + printable(s.namingFile().Name)
+	if len(s.Chosen) > 1 {
+		h += paint(colorMuted, fmt.Sprintf("  (%d of %d)", s.Step+1, len(s.Chosen)))
+	}
+	h += "\n" + s.into() + "\n"
 	name, err := s.check(typed)
 	if err != nil {
 		return h + paint(colorLove, "✗ "+err.Error())
@@ -164,29 +173,39 @@ func hidden(cmd string, args []string, out io.Writer) error {
 		}
 		return nil
 	case "__footer":
-		if s.Chosen < 0 {
-			fmt.Fprint(out, listFooter)
-		} else {
+		if s.naming() {
 			fmt.Fprint(out, nameFooter)
+		} else {
+			fmt.Fprint(out, listFooter)
 		}
 		return nil
 	case "__query":
-		if s.Chosen < 0 {
+		switch {
+		case !s.naming():
 			fmt.Fprint(out, s.Query)
-		} else if s.Action == actionExtract {
-			fmt.Fprint(out, suggestFolder(s.Files[s.Chosen].Name))
-		} else {
-			fmt.Fprint(out, suggestName(s.Files[s.Chosen].Name))
+		case s.Action == actionExtract:
+			fmt.Fprint(out, suggestFolder(s.namingFile().Name))
+		default:
+			fmt.Fprint(out, suggestName(s.namingFile().Name))
 		}
 		return nil
 	case "__prompt":
 		fmt.Fprint(out, s.Prompt)
 		return nil
 
+	// Turns asking for names on or off.
+	case "__rename":
+		if s.naming() {
+			return nil
+		}
+		s.Rename = !s.Rename
+		fmt.Fprint(out, "transform-header"+call+"__header)+transform-footer"+call+"__footer)")
+		return s.save(path)
+
 	// Open the file where it is, and stay in the list.
 	case "__open":
 		file, ok := s.current(args)
-		if !ok || s.Chosen >= 0 {
+		if !ok || s.naming() {
 			return nil
 		}
 		how, err := howToOpen(file.Path)
@@ -216,47 +235,49 @@ func hidden(cmd string, args []string, out io.Writer) error {
 		if action == "enter" {
 			action = actionMove
 		}
-		if s.Chosen < 0 {
-			// {n} is empty when nothing matches.
-			if len(args) != 1 {
-				return nil
-			}
-			n, err := strconv.Atoi(args[0])
-			if err != nil || n < 0 || n >= len(s.Files) {
-				return nil
-			}
-			if action == actionExtract && !strings.EqualFold(filepath.Ext(s.Files[n].Name), ".zip") {
+		if s.naming() {
+			return s.nameNext(path, out, call)
+		}
+		idx := chosenIndexes(args, len(s.Files))
+		if len(idx) == 0 {
+			return nil
+		}
+		for _, i := range idx {
+			if action == actionExtract && !strings.EqualFold(filepath.Ext(s.Files[i].Name), ".zip") {
 				return s.notify(path, out, "only ZIP files can be extracted")
 			}
-			// Viewing a file first may have saved it anew, under a new inode.
-			if info, err := os.Lstat(s.Files[n].Path); err == nil && info.Mode().IsRegular() {
-				s.Files[n].Inode = info.Sys().(*syscall.Stat_t).Ino
+		}
+		// Viewing a file first may have saved it anew, under a new inode.
+		for _, i := range idx {
+			if info, err := os.Lstat(s.Files[i].Path); err == nil && info.Mode().IsRegular() {
+				s.Files[i].Inode = info.Sys().(*syscall.Stat_t).Ino
 			}
-			s.Chosen, s.Action = n, action
-			s.Query, s.Prompt, s.Pos = os.Getenv("FZF_QUERY"), os.Getenv("FZF_PROMPT"), os.Getenv("FZF_POS")
-			// Search is disabled first, so the new query does not filter.
-			fmt.Fprint(out, "disable-search+unbind("+listKeys+",focus)+rebind(change)+change-prompt("+actionPrompts[action]+")"+
-				"+transform-query"+call+"__query)+transform-header"+call+"__header)"+
-				"+transform-footer"+call+"__footer)")
+		}
+		s.Query, s.Prompt, s.Pos = os.Getenv("FZF_QUERY"), os.Getenv("FZF_PROMPT"), os.Getenv("FZF_POS")
+
+		if !s.Rename {
+			// Nothing to ask: take the suggested names, if they all fit.
+			names, err := s.suggestAll(idx, action)
+			if err != nil {
+				return s.notify(path, out, printable(err.Error()))
+			}
+			s.Chosen, s.Action, s.Names = idx, action, names
+			fmt.Fprint(out, "accept")
 			return s.save(path)
 		}
-		// While naming, only Enter is bound.
-		name, err := s.check(os.Getenv("FZF_QUERY"))
-		if err != nil {
-			// The header says what is wrong.
-			fmt.Fprint(out, "bell+transform-header"+call+"__header)")
-		} else {
-			s.Name = name
-			fmt.Fprint(out, "accept")
-		}
+		s.Chosen, s.Action, s.Names, s.Step = idx, action, nil, 0
+		// Search is disabled first, so the new query does not filter.
+		fmt.Fprint(out, "disable-search+unbind("+listKeys+",focus)+rebind(change)+change-prompt("+s.namePrompt()+")"+
+			"+transform-query"+call+"__query)+transform-header"+call+"__header)"+
+			"+transform-footer"+call+"__footer)"+s.previewNamed())
 		return s.save(path)
 
 	case "__esc":
-		if s.Chosen < 0 {
+		if !s.naming() {
 			fmt.Fprint(out, "abort")
 			return nil
 		}
-		s.Chosen = -1
+		s.Chosen, s.Names, s.Step = nil, nil, 0
 		actions := "enable-search+unbind(change)+rebind(" + listKeys + ",focus)+transform-prompt" + call + "__prompt)" +
 			"+transform-footer" + call + "__footer)" +
 			"+transform-query" + call + "__query)+transform-header" + call + "__header)"
@@ -267,6 +288,31 @@ func hidden(cmd string, args []string, out io.Writer) error {
 		return s.save(path)
 	}
 	return fmt.Errorf("unknown command %s", cmd)
+}
+
+// nameNext accepts the typed name for the file being named. After the last file
+// it accepts the whole batch; before that, it moves on to the next file.
+func (s *session) nameNext(path string, out io.Writer, call string) error {
+	name, err := s.check(os.Getenv("FZF_QUERY"))
+	if err != nil {
+		// The header says what is wrong.
+		fmt.Fprint(out, "bell+transform-header"+call+"__header)")
+		return s.save(path)
+	}
+	s.Names = append(s.Names, name)
+	if s.Step+1 < len(s.Chosen) {
+		s.Step++
+		fmt.Fprint(out, "change-prompt("+s.namePrompt()+")+transform-query"+call+"__query)+transform-header"+call+"__header)"+s.previewNamed())
+		return s.save(path)
+	}
+	fmt.Fprint(out, "accept")
+	return s.save(path)
+}
+
+// previewNamed shows the file being named in the preview, which the cursor may
+// not be on.
+func (s *session) previewNamed() string {
+	return fmt.Sprintf(`+transform-preview-label("$TAKE_BIN" __label %d)+refresh-preview`, s.Chosen[s.Step])
 }
 
 // label is the title of the preview: the file's name, cut to fit its border.
@@ -322,9 +368,9 @@ func (s *session) notify(path string, out io.Writer, why string) error {
 	return s.save(path)
 }
 
-// check validates a typed name for the chosen file and action.
+// check validates the name typed for the file being named.
 func (s *session) check(typed string) (string, error) {
-	file := s.Files[s.Chosen]
+	file := s.namingFile()
 	var name string
 	var err error
 	if s.Action == actionExtract {
@@ -335,44 +381,35 @@ func (s *session) check(typed string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dst := filepath.Join(s.Dest, name)
-	info, err := os.Lstat(dst)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return name, nil
-	case errors.Is(err, syscall.ENAMETOOLONG):
-		return "", errors.New("the name is too long")
-	case err != nil:
-		return "", errors.New(printable(err.Error()))
+	for _, earlier := range s.Names {
+		if strings.EqualFold(earlier, name) {
+			return "", fmt.Errorf("%s is already used by another file in this batch", printable(name))
+		}
 	}
-	// On a case-insensitive volume, changing only the case of a file's name
-	// finds the file itself.
-	moving := s.Action == actionMove
-	if src, err := os.Lstat(file.Path); moving && err == nil && os.SameFile(src, info) &&
-		file.Path != dst && strings.EqualFold(file.Path, dst) {
-		return name, nil
+	if err := s.vacant(file, filepath.Join(s.Dest, name), s.Action); err != nil {
+		return "", err
 	}
-	return "", fmt.Errorf("%s already exists", printable(name))
+	return name, nil
 }
 
 var errCancelled = errors.New("cancelled")
 
-// pick runs fzf and returns the chosen file, what to do with it and the name to
-// give the result.
-func pick(files []entry, dest string, inline bool) (file entry, action, name string, err error) {
+// pick runs fzf and returns the files to act on, with where each one goes, and
+// what to do with them.
+func pick(files []entry, dest string, inline bool) (plans []planned, action string, err error) {
 	self, err := os.Executable()
 	if err != nil {
-		return entry{}, "", "", err
+		return nil, "", err
 	}
 	dir, err := os.MkdirTemp("", "take-")
 	if err != nil {
-		return entry{}, "", "", err
+		return nil, "", err
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "session.json")
-	s := &session{Files: files, Dest: dest, Chosen: -1}
+	s := &session{Files: files, Dest: dest}
 	if err := s.save(path); err != nil {
-		return entry{}, "", "", err
+		return nil, "", err
 	}
 
 	// One line per file, in the order of s.Files, so that {n} identifies it.
@@ -402,15 +439,17 @@ func pick(files []entry, dest string, inline bool) (file entry, action, name str
 	if graphics == "1" {
 		defer startWarming(ctx, cache, files)()
 	}
-	const enter = `transform("$TAKE_BIN" __enter {n})`
+	// {+n} is the selection, or the current file if nothing is selected.
+	const enter = `transform("$TAKE_BIN" __enter {+n})`
 	args := append(layout,
-		"--no-multi", "--no-select-1", "--no-exit-0", "--delimiter=\t", "--nth=2..", "--tabstop=6", "--tiebreak=index",
+		"--multi", "--no-select-1", "--no-exit-0", "--delimiter=\t", "--nth=2..", "--tabstop=6", "--tiebreak=index",
 		"--ansi", "--layout=reverse", "--padding=0,1", "--info=inline-right", "--no-scrollbar",
 		"--pointer=▌", "--gutter= ", "--highlight-line", "--prompt=❯ ", "--ghost=search downloads", fzfColors,
 		"--header="+s.listHeader(), "--footer="+listFooter, "--footer-border=line",
 		"--bind=enter:"+enter,
 		"--bind=double-click:"+enter,
 		`--bind=ctrl-o:transform("$TAKE_BIN" __open {n})`,
+		`--bind=ctrl-r:transform("$TAKE_BIN" __rename)`,
 		`--bind=esc:transform("$TAKE_BIN" __esc)`,
 		// Only bound while naming, to preview the resulting name.
 		`--bind=change:transform-header("$TAKE_BIN" __header)`,
@@ -426,7 +465,7 @@ func pick(files []entry, dest string, inline bool) (file entry, action, name str
 		`--bind=start:+transform-header("$TAKE_BIN" __header)`,
 	)
 	for _, k := range actionKeys {
-		args = append(args, "--bind="+k.key+`:transform("$TAKE_BIN" __`+k.action+" {n})")
+		args = append(args, "--bind="+k.key+`:transform("$TAKE_BIN" __`+k.action+" {+n})")
 	}
 	cmd := exec.CommandContext(ctx, "fzf", args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -437,25 +476,28 @@ func pick(files []entry, dest string, inline bool) (file entry, action, name str
 	err = cmd.Run()
 
 	if ctx.Err() != nil {
-		return entry{}, "", "", errCancelled
+		return nil, "", errCancelled
 	}
 
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && (exit.ExitCode() == 1 || exit.ExitCode() == 130) {
-		return entry{}, "", "", errCancelled
+		return nil, "", errCancelled
 	} else if err != nil {
-		return entry{}, "", "", fmt.Errorf("fzf: %w", err)
+		return nil, "", fmt.Errorf("fzf: %w", err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return entry{}, "", "", err
+		return nil, "", err
 	}
 	if err := json.Unmarshal(data, s); err != nil {
-		return entry{}, "", "", err
+		return nil, "", err
 	}
 	// A binding of the user's own may accept without going through take.
-	if s.Chosen < 0 || s.Name == "" {
-		return entry{}, "", "", errCancelled
+	if len(s.Chosen) == 0 || len(s.Names) != len(s.Chosen) {
+		return nil, "", errCancelled
 	}
-	return s.Files[s.Chosen], s.Action, s.Name, nil
+	for i, idx := range s.Chosen {
+		plans = append(plans, planned{file: s.Files[idx], dst: filepath.Join(dest, s.Names[i])})
+	}
+	return plans, s.Action, nil
 }
