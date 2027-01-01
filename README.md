@@ -59,12 +59,10 @@ nice to have:
 
 Enter, Ctrl-Y and Ctrl-X act on the selection, or on the current file if nothing
 is selected. Without rename on they go straight through, with suggested names.
-With it, one file gets a name prompt (Esc goes back to the list), and several
-files open together in `$EDITOR`, one line each: change the name before the tab,
-delete a line to leave that file alone, and quit without changing anything to
-cancel. A name that is taken, or two files getting the same one, sends you back
-into the editor with the reason at the top. Rename mode stays on, across runs,
-until you press Ctrl-R again.
+With it, each file gets a name prompt in turn, showing which one it is (Esc goes
+back to the list). A name that is taken, or two files getting the same one,
+refuses the whole selection, and nothing is moved. Rename mode stays on, across
+runs, until you press Ctrl-R again.
 
 ### a few tricks
 
