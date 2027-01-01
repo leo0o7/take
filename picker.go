@@ -25,7 +25,6 @@ type session struct {
 
 	Chosen []int    // the files to act on, once chosen; none while browsing
 	Names  []string // the name each chosen file will have, as far as known
-	Step   int      // while naming, the index into Chosen being named
 	Action string   // what will be done with them: one of the actions below
 	Rename bool     // whether Enter asks for names first; toggled with ctrl-r
 	Notice string   // why the last key did nothing
@@ -132,9 +131,6 @@ func (s *session) header(typed string) string {
 		return s.listHeader()
 	}
 	h := paint(colorMuted, actionVerbs[s.Action]+" ") + printable(s.namingFile().Name)
-	if len(s.Chosen) > 1 {
-		h += paint(colorMuted, fmt.Sprintf("  (%d of %d)", s.Step+1, len(s.Chosen)))
-	}
 	h += "\n" + s.into() + "\n"
 	name, err := s.check(typed)
 	if err != nil {
@@ -199,8 +195,23 @@ func hidden(cmd string, args []string, out io.Writer) error {
 			return nil
 		}
 		s.Rename = !s.Rename
+		saveRename(s.Rename)
 		fmt.Fprint(out, "transform-header"+call+"__header)+transform-footer"+call+"__footer)")
 		return s.save(path)
+
+	// Several files are named together, in the editor; see editNames.
+	case "__editnames":
+		return s.editNames(path)
+	case "__afteredit":
+		if len(s.Chosen) > 0 && len(s.Names) == len(s.Chosen) {
+			fmt.Fprint(out, "accept")
+			return nil
+		}
+		fmt.Fprint(out, s.backToList(call))
+		if s.Notice != "" {
+			fmt.Fprint(out, `+transform-header("$TAKE_BIN" __notice)`)
+		}
+		return nil
 
 	// Open the file where it is, and stay in the list.
 	case "__open":
@@ -265,9 +276,16 @@ func hidden(cmd string, args []string, out io.Writer) error {
 			fmt.Fprint(out, "accept")
 			return s.save(path)
 		}
-		s.Chosen, s.Action, s.Names, s.Step = idx, action, nil, 0
+		if len(idx) > 1 {
+			// Several files: their names are edited together, in $EDITOR.
+			s.Chosen, s.Action, s.Names = idx, action, nil
+			fmt.Fprint(out, `execute("$TAKE_BIN" __editnames)+transform("$TAKE_BIN" __afteredit)`)
+			return s.save(path)
+		}
+		// One file: its name is typed here.
+		s.Chosen, s.Action, s.Names = idx, action, nil
 		// Search is disabled first, so the new query does not filter.
-		fmt.Fprint(out, "disable-search+unbind("+listKeys+",focus)+rebind(change)+change-prompt("+s.namePrompt()+")"+
+		fmt.Fprint(out, "disable-search+unbind("+listKeys+",focus)+rebind(change)+change-prompt("+actionPrompts[s.Action]+")"+
 			"+transform-query"+call+"__query)+transform-header"+call+"__header)"+
 			"+transform-footer"+call+"__footer)"+s.previewNamed())
 		return s.save(path)
@@ -277,21 +295,14 @@ func hidden(cmd string, args []string, out io.Writer) error {
 			fmt.Fprint(out, "abort")
 			return nil
 		}
-		s.Chosen, s.Names, s.Step = nil, nil, 0
-		actions := "enable-search+unbind(change)+rebind(" + listKeys + ",focus)+transform-prompt" + call + "__prompt)" +
-			"+transform-footer" + call + "__footer)" +
-			"+transform-query" + call + "__query)+transform-header" + call + "__header)"
-		if pos, err := strconv.Atoi(s.Pos); err == nil {
-			actions += fmt.Sprintf("+pos(%d)", pos)
-		}
-		fmt.Fprint(out, actions)
+		s.Chosen, s.Names = nil, nil
+		fmt.Fprint(out, s.backToList(call))
 		return s.save(path)
 	}
 	return fmt.Errorf("unknown command %s", cmd)
 }
 
-// nameNext accepts the typed name for the file being named. After the last file
-// it accepts the whole batch; before that, it moves on to the next file.
+// nameNext accepts the typed name for the file being named.
 func (s *session) nameNext(path string, out io.Writer, call string) error {
 	name, err := s.check(os.Getenv("FZF_QUERY"))
 	if err != nil {
@@ -299,20 +310,26 @@ func (s *session) nameNext(path string, out io.Writer, call string) error {
 		fmt.Fprint(out, "bell+transform-header"+call+"__header)")
 		return s.save(path)
 	}
-	s.Names = append(s.Names, name)
-	if s.Step+1 < len(s.Chosen) {
-		s.Step++
-		fmt.Fprint(out, "change-prompt("+s.namePrompt()+")+transform-query"+call+"__query)+transform-header"+call+"__header)"+s.previewNamed())
-		return s.save(path)
-	}
+	s.Names = []string{name}
 	fmt.Fprint(out, "accept")
 	return s.save(path)
+}
+
+// backToList resets fzf to the list, where it was before naming.
+func (s *session) backToList(call string) string {
+	actions := "enable-search+unbind(change)+rebind(" + listKeys + ",focus)+transform-prompt" + call + "__prompt)" +
+		"+transform-footer" + call + "__footer)" +
+		"+transform-query" + call + "__query)+transform-header" + call + "__header)"
+	if pos, err := strconv.Atoi(s.Pos); err == nil {
+		actions += fmt.Sprintf("+pos(%d)", pos)
+	}
+	return actions
 }
 
 // previewNamed shows the file being named in the preview, which the cursor may
 // not be on.
 func (s *session) previewNamed() string {
-	return fmt.Sprintf(`+transform-preview-label("$TAKE_BIN" __label %d)+refresh-preview`, s.Chosen[s.Step])
+	return fmt.Sprintf(`+transform-preview-label("$TAKE_BIN" __label %d)+refresh-preview`, s.Chosen[0])
 }
 
 // label is the title of the preview: the file's name, cut to fit its border.
@@ -407,7 +424,7 @@ func pick(files []entry, dest string, inline bool) (plans []planned, action stri
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "session.json")
-	s := &session{Files: files, Dest: dest}
+	s := &session{Files: files, Dest: dest, Rename: loadRename()}
 	if err := s.save(path); err != nil {
 		return nil, "", err
 	}

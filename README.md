@@ -58,10 +58,13 @@ nice to have:
 | <kbd>Esc</kbd> | back to the list, or quit |
 
 Enter, Ctrl-Y and Ctrl-X act on the selection, or on the current file if nothing
-is selected. With rename on, each of them asks for a name for each file in turn,
-Esc going back to the list; the header says "rename on" while it is. Without it
-they go straight through, with suggested names. If a name is taken, or two
-files would get the same one, nothing is moved.
+is selected. Without rename on they go straight through, with suggested names.
+With it, one file gets a name prompt (Esc goes back to the list), and several
+files open together in `$EDITOR`, one line each: change the name before the tab,
+delete a line to leave that file alone, and quit without changing anything to
+cancel. A name that is taken, or two files getting the same one, sends you back
+into the editor with the reason at the top. Rename mode stays on, across runs,
+until you press Ctrl-R again.
 
 ### a few tricks
 
